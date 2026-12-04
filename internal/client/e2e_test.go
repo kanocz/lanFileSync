@@ -1,0 +1,609 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kanocz/lanFileSync/internal/config"
+	"github.com/kanocz/lanFileSync/internal/proto"
+	"github.com/kanocz/lanFileSync/internal/server"
+	"github.com/kanocz/lanFileSync/internal/tlskey"
+	"github.com/kanocz/lanFileSync/internal/tree"
+)
+
+const oddName = "Документы/отчёт #1 100%.txt"
+
+var (
+	testKey  = bytes.Repeat([]byte{7}, 32)
+	otherKey = bytes.Repeat([]byte{8}, 32)
+	quiet    = slog.New(slog.DiscardHandler)
+)
+
+func b64(k []byte) string { return base64.StdEncoding.EncodeToString(k) }
+
+func sum(body string) string {
+	h := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(h[:])
+}
+
+// world is one server behind real TLS, with every request logged.
+type world struct {
+	t       *testing.T
+	root    string // server folder
+	srv     *server.Server
+	addr    string
+	handler http.Handler // what the listener serves; swappable
+
+	mu     sync.Mutex
+	reqs   []string            // "METHOD /path"
+	before func(*http.Request) // runs before each request is served
+}
+
+// serveTLS starts a TLS listener for the shared key in front of w.
+func (w *world) serveTLS() {
+	sc, err := tlskey.ServerConfig(testKey)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		w.reqs = append(w.reqs, r.Method+" "+r.URL.Path)
+		before, h := w.before, w.handler
+		w.mu.Unlock()
+		if before != nil {
+			before(r)
+		}
+		h.ServeHTTP(rw, r)
+	}))
+	ts.TLS = sc
+	ts.StartTLS()
+	w.t.Cleanup(ts.Close)
+	w.addr = ts.Listener.Addr().String()
+}
+
+func newWorld(t *testing.T, init bool) *world {
+	t.Helper()
+	w := &world{t: t, root: t.TempDir()}
+	cfg := &config.Config{
+		Device:  "srv",
+		Key:     b64(testKey),
+		Listen:  []string{"127.0.0.1:1"},
+		Folders: []config.Folder{{Name: "docs", Path: w.root}},
+	}
+	if init {
+		if err := server.Init(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv, err := server.New(cfg, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.srv, w.handler = srv, srv.Handler()
+	w.serveTLS()
+	return w
+}
+
+// hook runs fn once, before the first request for which match is true.
+func (w *world) hook(match func(*http.Request) bool, fn func()) {
+	var once sync.Once
+	w.mu.Lock()
+	w.before = func(r *http.Request) {
+		if match(r) {
+			once.Do(fn)
+		}
+	}
+	w.mu.Unlock()
+}
+
+func (w *world) requests(prefix string) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []string
+	for _, r := range w.reqs {
+		if strings.HasPrefix(r, prefix) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (w *world) clearRequests() {
+	w.mu.Lock()
+	w.reqs = nil
+	w.mu.Unlock()
+}
+
+// peer is one client device with its own copy of the folder.
+type peer struct {
+	t      *testing.T
+	w      *world
+	c      *Client
+	root   string
+	folder config.Folder
+
+	mu     sync.Mutex
+	events []Event
+}
+
+func (w *world) peerWithKey(device string, key []byte) *peer {
+	w.t.Helper()
+	p := &peer{t: w.t, w: w, root: w.t.TempDir()}
+	p.folder = config.Folder{Name: "docs", Path: p.root}
+	cfg := &config.Config{
+		Device:  device,
+		Key:     b64(key),
+		Servers: []config.Rule{{Addr: w.addr}},
+		Folders: []config.Folder{p.folder},
+	}
+	c, err := New(cfg, quiet, func(e Event) {
+		p.mu.Lock()
+		p.events = append(p.events, e)
+		p.mu.Unlock()
+	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	p.c = c
+	return p
+}
+
+func (w *world) peer(device string) *peer { return w.peerWithKey(device, testKey) }
+
+func (p *peer) trySync() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err := p.c.SyncFolder(ctx, p.w.addr, p.folder)
+	return err
+}
+
+func (p *peer) sync() {
+	p.t.Helper()
+	if err := p.trySync(); err != nil {
+		p.t.Fatalf("sync: %v", err)
+	}
+}
+
+func (p *peer) eventsOf(kind string) []Event {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []Event
+	for _, e := range p.events {
+		if e.Kind == kind {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func write(t *testing.T, root, rel, body string) string {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// content returns the file's content, or "<absent>".
+func content(root, rel string) string {
+	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return "<absent>"
+	}
+	return string(b)
+}
+
+func wantContent(t *testing.T, root, rel, want string) {
+	t.Helper()
+	if got := content(root, rel); got != want {
+		t.Errorf("%s = %q, want %q", rel, got, want)
+	}
+}
+
+// conflicts returns the conflict copies in root as name -> content.
+func conflicts(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	idx, err := tree.Scan(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel := range idx {
+		if strings.Contains(rel, ".conflict-") {
+			out[rel] = content(root, rel)
+		}
+	}
+	return out
+}
+
+func kept(root, rel string) []string {
+	dir := filepath.Join(root, ".lansync", "versions", filepath.FromSlash(rel))
+	des, _ := os.ReadDir(dir)
+	var out []string
+	for _, de := range des {
+		b, _ := os.ReadFile(filepath.Join(dir, de.Name()))
+		out = append(out, string(b))
+	}
+	return out
+}
+
+func TestUploadDownload(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	p := write(t, a.root, "sub/a.txt", "hello")
+	mt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	os.Chtimes(p, mt, mt)
+
+	a.sync()
+	wantContent(t, w.root, "sub/a.txt", "hello")
+	b.sync()
+	wantContent(t, b.root, "sub/a.txt", "hello")
+	fi, err := os.Stat(filepath.Join(b.root, "sub", "a.txt"))
+	if err != nil || !fi.ModTime().Equal(mt) {
+		t.Errorf("mtime at B = %v, want %v", fi.ModTime(), mt)
+	}
+
+	// A second pass on either side has nothing to transfer.
+	w.clearRequests()
+	a.sync()
+	b.sync()
+	if r := append(w.requests("PUT"), w.requests("GET /v1/file")...); len(r) != 0 {
+		t.Errorf("idle pass transferred files: %v", r)
+	}
+}
+
+func TestAtomicSave(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "db.kdbx", "v1")
+	a.sync()
+	b.sync()
+
+	// The way QSaveFile writes: temp file next to the target, then rename.
+	tmp := write(t, a.root, "db.kdbx.Ab12Cd", "v2")
+	if err := os.Rename(tmp, filepath.Join(a.root, "db.kdbx")); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	b.sync()
+	wantContent(t, b.root, "db.kdbx", "v2")
+	if v := kept(b.root, "db.kdbx"); len(v) != 1 || v[0] != "v1" {
+		t.Errorf("versions at B = %v", v)
+	}
+	if v := kept(w.root, "db.kdbx"); len(v) != 1 || v[0] != "v1" {
+		t.Errorf("versions at the server = %v", v)
+	}
+}
+
+func TestConflict(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "db.kdbx", "base")
+	a.sync()
+	b.sync()
+
+	write(t, a.root, "db.kdbx", "from A")
+	write(t, b.root, "db.kdbx", "from B")
+	a.sync()
+	b.sync()
+
+	wantContent(t, b.root, "db.kdbx", "from A")
+	cb := conflicts(t, b.root)
+	if len(cb) != 1 {
+		t.Fatalf("conflict copies at B: %v", cb)
+	}
+	for name, body := range cb {
+		if !strings.HasPrefix(name, "db.conflict-B-") || !strings.HasSuffix(name, ".kdbx") || body != "from B" {
+			t.Errorf("conflict copy %q = %q", name, body)
+		}
+	}
+	if ev := b.eventsOf("conflict"); len(ev) != 1 || !strings.HasPrefix(ev[0].Path, "db.conflict-B-") || ev[0].Folder != "docs" {
+		t.Errorf("conflict events = %+v", ev)
+	}
+
+	// The copy travels like any new file, so it can be merged anywhere.
+	a.sync()
+	wantContent(t, a.root, "db.kdbx", "from A")
+	if ca := conflicts(t, a.root); len(ca) != 1 {
+		t.Errorf("conflict copies at A: %v", ca)
+	}
+	if len(a.eventsOf("conflict")) != 0 {
+		t.Error("A reported a conflict it did not have")
+	}
+}
+
+func TestDelete(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "a.txt", "hello")
+	a.sync()
+	b.sync()
+
+	os.Remove(filepath.Join(a.root, "a.txt"))
+	a.sync()
+	wantContent(t, w.root, "a.txt", "<absent>")
+	b.sync()
+	wantContent(t, b.root, "a.txt", "<absent>")
+	if v := kept(b.root, "a.txt"); len(v) != 1 || v[0] != "hello" {
+		t.Errorf("versions at B = %v", v)
+	}
+}
+
+func TestEditDuringDownload(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "db.kdbx", "base")
+	a.sync()
+	b.sync()
+	write(t, a.root, "db.kdbx", "from A")
+	a.sync()
+
+	// B's copy is saved by its editor while B is fetching A's version.
+	w.hook(func(r *http.Request) bool { return r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/file/") },
+		func() {
+			p := write(t, b.root, "db.kdbx", "from B, saved mid-download")
+			later := time.Now().Add(time.Hour)
+			os.Chtimes(p, later, later)
+		})
+	b.sync()
+
+	wantContent(t, b.root, "db.kdbx", "from A")
+	cb := conflicts(t, b.root)
+	if len(cb) != 1 {
+		t.Fatalf("conflict copies at B: %v", cb)
+	}
+	for _, body := range cb {
+		if body != "from B, saved mid-download" {
+			t.Errorf("B's edit was lost; conflict copy holds %q", body)
+		}
+	}
+}
+
+func TestPutRace(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	write(t, a.root, "db.kdbx", "base")
+	a.sync()
+
+	// The server's copy moves between A reading the index and A's PUT.
+	write(t, a.root, "db.kdbx", "from A")
+	w.hook(func(r *http.Request) bool { return r.Method == "PUT" }, func() {
+		write(t, w.root, "db.kdbx", "from the server")
+		if err := w.srv.Rescan("docs"); err != nil {
+			t.Error(err)
+		}
+	})
+	a.sync()
+
+	wantContent(t, a.root, "db.kdbx", "from the server")
+	wantContent(t, w.root, "db.kdbx", "from the server")
+	ca := conflicts(t, a.root)
+	if len(ca) != 1 {
+		t.Fatalf("conflict copies at A: %v", ca)
+	}
+	for name, body := range ca {
+		if body != "from A" {
+			t.Errorf("A's edit was lost; conflict copy holds %q", body)
+		}
+		wantContent(t, w.root, name, "from A")
+	}
+}
+
+func TestDeletedLocallyChangedRemotely(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "a.txt", "v1")
+	a.sync()
+	b.sync()
+
+	os.Remove(filepath.Join(a.root, "a.txt"))
+	write(t, b.root, "a.txt", "v2")
+	b.sync()
+	a.sync()
+	wantContent(t, a.root, "a.txt", "v2")
+	wantContent(t, w.root, "a.txt", "v2")
+}
+
+func TestChangedLocallyDeletedRemotely(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "a.txt", "v1")
+	a.sync()
+	b.sync()
+
+	os.Remove(filepath.Join(b.root, "a.txt"))
+	b.sync()
+	write(t, a.root, "a.txt", "v2")
+	a.sync()
+	wantContent(t, a.root, "a.txt", "v2")
+	wantContent(t, w.root, "a.txt", "v2")
+}
+
+func TestFirstSyncSameFiles(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	write(t, w.root, "a.txt", "hello")
+	write(t, a.root, "a.txt", "hello")
+	a.sync()
+	if r := append(w.requests("PUT"), w.requests("GET /v1/file")...); len(r) != 0 {
+		t.Errorf("identical files were transferred: %v", r)
+	}
+	st, err := LoadState(a.root, "A")
+	if err != nil || st.Base["a.txt"] != sum("hello") {
+		t.Errorf("base = %v, err = %v", st.Base, err)
+	}
+}
+
+func TestFirstSyncDifferentFiles(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	write(t, w.root, "a.txt", "server side")
+	write(t, a.root, "a.txt", "client side")
+	a.sync()
+	wantContent(t, a.root, "a.txt", "server side")
+	wantContent(t, w.root, "a.txt", "server side")
+	ca := conflicts(t, a.root)
+	if len(ca) != 1 {
+		t.Fatalf("conflict copies: %v", ca)
+	}
+	for name, body := range ca {
+		if body != "client side" {
+			t.Errorf("conflict copy = %q", body)
+		}
+		wantContent(t, w.root, name, "client side")
+	}
+}
+
+func TestNoMarker(t *testing.T) {
+	w := newWorld(t, false)
+	a := w.peer("A")
+	write(t, a.root, "a.txt", "hello")
+	if err := a.trySync(); err == nil {
+		t.Fatal("synced against a folder without a marker")
+	}
+	wantContent(t, a.root, "a.txt", "hello")
+	wantContent(t, w.root, "a.txt", "<absent>")
+}
+
+func TestFolderIDChanged(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	write(t, a.root, "a.txt", "hello")
+	a.sync()
+
+	// Another disk mounted at the same path: different marker, no files.
+	os.Remove(filepath.Join(w.root, "a.txt"))
+	os.WriteFile(filepath.Join(w.root, ".lansync", "id"), []byte("ffffffffffffffffffffffffffffffff"), 0o600)
+	w.clearRequests()
+	if err := a.trySync(); !errors.Is(err, ErrFolderID) {
+		t.Fatalf("err = %v, want ErrFolderID", err)
+	}
+	wantContent(t, a.root, "a.txt", "hello")
+	if r := append(w.requests("PUT"), w.requests("DELETE")...); len(r) != 0 {
+		t.Errorf("changing requests after the folder id changed: %v", r)
+	}
+}
+
+func TestRootMissing(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	write(t, a.root, "a.txt", "hello")
+	a.sync()
+
+	// The client's disk is not mounted: the folder is simply not there.
+	if err := os.RemoveAll(a.root); err != nil {
+		t.Fatal(err)
+	}
+	w.clearRequests()
+	if err := a.trySync(); err == nil {
+		t.Fatal("sync of a missing folder succeeded")
+	}
+	if r := w.requests("DELETE"); len(r) != 0 {
+		t.Errorf("a missing folder was synced as deletions: %v", r)
+	}
+	wantContent(t, w.root, "a.txt", "hello")
+	if _, err := os.Stat(a.root); err == nil {
+		t.Error("the missing folder was created")
+	}
+}
+
+func TestOddNames(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, oddName, "hello")
+	write(t, a.root, "zero", "")
+	write(t, a.root, "what?.txt", "q")
+	a.sync()
+	b.sync()
+	wantContent(t, b.root, oddName, "hello")
+	wantContent(t, b.root, "zero", "")
+	wantContent(t, b.root, "what?.txt", "q")
+}
+
+func TestCaseCollision(t *testing.T) {
+	// A hand-made server: no real filesystem holds both names on macOS.
+	w := &world{t: t}
+	files := map[string]string{"A.txt": "upper", "a.txt": "lower"}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/index", func(rw http.ResponseWriter, r *http.Request) {
+		ir := proto.IndexResponse{FolderID: "id", Seq: 1, Files: tree.Index{}}
+		for name, body := range files {
+			ir.Files[name] = tree.Entry{Hash: sum(body), Size: int64(len(body)), Mtime: 1}
+		}
+		json.NewEncoder(rw).Encode(ir)
+	})
+	mux.HandleFunc("GET /v1/file/docs/{path...}", func(rw http.ResponseWriter, r *http.Request) {
+		body := files[r.PathValue("path")]
+		rw.Header().Set("ETag", proto.ETag(sum(body)))
+		rw.Header().Set(proto.HeaderMtime, "1000000000")
+		rw.Write([]byte(body))
+	})
+	w.handler = mux
+	w.serveTLS()
+
+	a := w.peer("A")
+	a.sync()
+	wantContent(t, a.root, "A.txt", "upper")
+	ev := a.eventsOf("error")
+	if len(ev) != 1 || ev[0].Path != "a.txt" {
+		t.Errorf("error events = %+v", ev)
+	}
+	if r := append(w.requests("PUT"), w.requests("DELETE")...); len(r) != 0 {
+		t.Errorf("colliding names caused changes on the server: %v", r)
+	}
+	// And again, now that A.txt is in the base.
+	a.sync()
+	if r := append(w.requests("PUT"), w.requests("DELETE")...); len(r) != 0 {
+		t.Errorf("second pass changed the server: %v", r)
+	}
+}
+
+func TestWrongKey(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peerWithKey("A", otherKey)
+	write(t, a.root, "a.txt", "hello")
+	if err := a.trySync(); err == nil {
+		t.Fatal("client with a different key synced")
+	}
+	if r := w.requests(""); len(r) != 0 {
+		t.Errorf("server handled requests from a client with a different key: %v", r)
+	}
+}
+
+func TestWait(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	seq, err := a.c.SyncFolder(ctx, w.addr, a.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		write(t, w.root, "a.txt", "hello")
+		w.srv.Rescan("docs")
+	}()
+	got, err := a.c.Wait(ctx, w.addr, "docs", seq)
+	if err != nil || got == seq {
+		t.Fatalf("Wait = %d, %v (was %d)", got, err, seq)
+	}
+}

@@ -1,0 +1,408 @@
+package client
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kanocz/lanFileSync/internal/config"
+	"github.com/kanocz/lanFileSync/internal/proto"
+	"github.com/kanocz/lanFileSync/internal/tlskey"
+	"github.com/kanocz/lanFileSync/internal/tree"
+)
+
+// Event is something the user should see.
+type Event struct {
+	Kind   string // "conflict" or "error"
+	Folder string
+	Path   string // for a conflict, the name of the copy that was kept
+	Err    error
+}
+
+// ErrFolderID means the server now serves a different folder under the
+// same name, for example another disk mounted at the same path.
+var ErrFolderID = errors.New("server folder id changed")
+
+// maxRounds bounds how often one SyncFolder call starts over because
+// either side moved while it was working.
+const maxRounds = 5
+
+type Client struct {
+	cfg    *config.Config
+	hc     *http.Client
+	log    *slog.Logger
+	notify func(Event)
+}
+
+func New(cfg *config.Config, log *slog.Logger, notify func(Event)) (*Client, error) {
+	key, err := cfg.KeyBytes()
+	if err != nil {
+		return nil, err
+	}
+	tc, err := tlskey.ClientConfig(key)
+	if err != nil {
+		return nil, err
+	}
+	if notify == nil {
+		notify = func(Event) {}
+	}
+	return &Client{
+		cfg:    cfg,
+		log:    log,
+		notify: notify,
+		// No overall timeout: file transfers and long-polls are bounded
+		// by their contexts instead.
+		hc: &http.Client{Transport: &http.Transport{
+			TLSClientConfig:       tc,
+			DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 2 * time.Minute, // above the server's long-poll hold
+			IdleConnTimeout:       90 * time.Second,
+		}},
+	}, nil
+}
+
+func fileURL(addr, folder, rel string) string {
+	return (&url.URL{Scheme: "https", Host: addr, Path: "/v1/file/" + folder + "/" + rel}).String()
+}
+
+// do sends a request and returns the response with its body still open.
+func (c *Client) do(ctx context.Context, method, u string, hdr map[string]string, body io.Reader, size int64) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.ContentLength = size
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	return c.hc.Do(req)
+}
+
+// drain discards the rest of a response so its connection can be reused.
+func drain(resp *http.Response) {
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+}
+
+func statusErr(what string, resp *http.Response) error {
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	return fmt.Errorf("%s: %s: %s", what, resp.Status, strings.TrimSpace(string(b)))
+}
+
+func (c *Client) getJSON(ctx context.Context, u string, v any) error {
+	resp, err := c.do(ctx, "GET", u, nil, nil, 0)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return statusErr("GET "+u, resp)
+	}
+	return json.NewDecoder(resp.Body).Decode(v)
+}
+
+// Wait blocks until the folder's seq on the server differs from seq, the
+// server's hold time runs out, or ctx ends. It returns the current seq.
+func (c *Client) Wait(ctx context.Context, addr, folder string, seq uint64) (uint64, error) {
+	q := url.Values{"folder": {folder}, "seq": {strconv.FormatUint(seq, 10)}}
+	var wr proto.WaitResponse
+	err := c.getJSON(ctx, "https://"+addr+"/v1/wait?"+q.Encode(), &wr)
+	return wr.Seq, err
+}
+
+// SyncFolder brings one folder in line with the server. It returns the
+// folder's seq as of the index its last round worked from, for Wait.
+func (c *Client) SyncFolder(ctx context.Context, addr string, f config.Folder) (uint64, error) {
+	for range maxRounds {
+		p := &pass{c: c, ctx: ctx, addr: addr, f: f}
+		seq, err := p.run()
+		if err != nil {
+			return 0, fmt.Errorf("folder %q: %w", f.Name, err)
+		}
+		if !p.again {
+			return seq, nil
+		}
+	}
+	return 0, fmt.Errorf("folder %q: still changing after %d rounds", f.Name, maxRounds)
+}
+
+// pass is one round over one folder.
+type pass struct {
+	c    *Client
+	ctx  context.Context
+	addr string
+	f    config.Folder
+
+	st    *State
+	again bool // something moved under us; another round is needed
+}
+
+func (p *pass) run() (uint64, error) {
+	var err error
+	if p.st, err = LoadState(p.f.Path, p.c.cfg.Device); err != nil {
+		return 0, err
+	}
+	var ir proto.IndexResponse
+	q := url.Values{"folder": {p.f.Name}}
+	if err := p.c.getJSON(p.ctx, "https://"+p.addr+"/v1/index?"+q.Encode(), &ir); err != nil {
+		return 0, err
+	}
+	switch {
+	case ir.FolderID == "":
+		return 0, errors.New("server sent no folder id")
+	case p.st.FolderID == "":
+		p.st.FolderID = ir.FolderID
+	case p.st.FolderID != ir.FolderID:
+		return 0, ErrFolderID
+	}
+
+	// A failed scan ends the pass before anything is compared. A file
+	// that could not be read must never be mistaken for a deleted one.
+	local, err := tree.Scan(p.f.Path, p.st.Cache)
+	if err != nil {
+		return 0, err
+	}
+	p.st.Cache = local
+	defer func() {
+		if serr := p.st.Save(p.f.Path); serr != nil {
+			p.c.log.Warn("state not saved", "folder", p.f.Name, "err", serr)
+		}
+	}()
+
+	paths := slices.Collect(maps.Keys(local))
+	paths = slices.AppendSeq(paths, maps.Keys(p.st.Base))
+	paths = slices.AppendSeq(paths, maps.Keys(ir.Files))
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+
+	// ponytail: names differing only in case are treated as a collision on
+	// every platform, and only by ASCII/Unicode lower-casing; no NFC/NFD
+	// folding. Detect the filesystem's real rules if this ever bites.
+	seen := map[string]string{}
+	for _, rel := range paths {
+		if err := p.ctx.Err(); err != nil {
+			return 0, err
+		}
+		if !tree.SafeRel(rel) {
+			p.fail(rel, errors.New("server sent an unusable path"))
+			continue
+		}
+		if first, dup := seen[strings.ToLower(rel)]; dup {
+			p.fail(rel, fmt.Errorf("differs from %q only by case; skipped", first))
+			continue
+		}
+		seen[strings.ToLower(rel)] = rel
+
+		le, lok := local[rel]
+		s := ir.Files[rel].Hash
+		var expect *tree.Entry
+		if lok {
+			expect = &le
+		}
+		switch Decide(le.Hash, p.st.Base[rel], s) {
+		case SetBase:
+			p.setBase(rel, le.Hash)
+		case Upload:
+			err = p.upload(rel, le, s)
+		case Download:
+			err = p.download(rel, expect, s)
+		case DeleteLocal:
+			err = p.deleteLocal(rel, le)
+		case DeleteRemote:
+			err = p.deleteRemote(rel, s)
+		case Conflict:
+			err = p.conflict(rel, le, s)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", rel, err)
+		}
+	}
+	return ir.Seq, nil
+}
+
+func (p *pass) fail(rel string, err error) {
+	p.c.log.Warn("file skipped", "folder", p.f.Name, "path", rel, "err", err)
+	p.c.notify(Event{Kind: "error", Folder: p.f.Name, Path: rel, Err: err})
+}
+
+func (p *pass) setBase(rel, hash string) {
+	if hash == "" {
+		delete(p.st.Base, rel)
+	} else {
+		p.st.Base[rel] = hash
+	}
+}
+
+// moved reports whether err means "the file is not what the scan saw".
+// Such a file is left alone and picked up by the next round.
+func moved(err error) bool {
+	return errors.Is(err, tree.ErrChanged) || errors.Is(err, fs.ErrNotExist)
+}
+
+// upload sends the local file. server is the hash the server had in the
+// index, or "" if it had none; the server rejects the write if that is
+// no longer true.
+func (p *pass) upload(rel string, le tree.Entry, server string) error {
+	file, err := os.Open(filepath.Join(p.f.Path, filepath.FromSlash(rel)))
+	if err == nil {
+		defer file.Close()
+		var fi fs.FileInfo
+		if fi, err = file.Stat(); err == nil && !le.Matches(fi) {
+			err = tree.ErrChanged
+		}
+	}
+	if err != nil {
+		if moved(err) {
+			p.again = true
+			return nil
+		}
+		return err
+	}
+	hdr := map[string]string{
+		proto.HeaderHash:  le.Hash,
+		proto.HeaderMtime: strconv.FormatInt(le.Mtime, 10),
+	}
+	if server == "" {
+		hdr["If-None-Match"] = "*"
+	} else {
+		hdr["If-Match"] = proto.ETag(server)
+	}
+	resp, err := p.c.do(p.ctx, "PUT", fileURL(p.addr, p.f.Name, rel), hdr, file, le.Size)
+	if err != nil {
+		return err
+	}
+	defer drain(resp)
+	switch resp.StatusCode {
+	case http.StatusOK:
+		p.st.Base[rel] = le.Hash
+		p.c.log.Info("uploaded", "folder", p.f.Name, "path", rel)
+	case http.StatusPreconditionFailed:
+		p.again = true // the server moved on since the index was read
+	case http.StatusBadRequest:
+		// The body did not match its hash: the file was written while it
+		// was being sent. Nothing was stored; send it again next round.
+		p.again = true
+	default:
+		return statusErr("PUT", resp)
+	}
+	return nil
+}
+
+// download fetches the server's version want and puts it in place of
+// the local file described by expect (nil for none).
+func (p *pass) download(rel string, expect *tree.Entry, want string) error {
+	resp, err := p.c.do(p.ctx, "GET", fileURL(p.addr, p.f.Name, rel), nil, nil, 0)
+	if err != nil {
+		return err
+	}
+	defer drain(resp)
+	if resp.StatusCode == http.StatusNotFound {
+		p.again = true
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return statusErr("GET", resp)
+	}
+	mtime, err := strconv.ParseInt(resp.Header.Get(proto.HeaderMtime), 10, 64)
+	if err != nil {
+		return fmt.Errorf("bad %s header", proto.HeaderMtime)
+	}
+	tmp, err := tree.TempFile(p.f.Path)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // a no-op once the file has been moved into place
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(tmp, h), resp.Body)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != want {
+		p.again = true // the server's file changed after the index was read
+		return nil
+	}
+	if err := tree.Replace(p.f.Path, rel, tmp.Name(), mtime, expect); err != nil {
+		if moved(err) {
+			p.again = true // the local file was saved while we were downloading
+			return nil
+		}
+		return err
+	}
+	delete(p.st.Cache, rel) // rehash on the next scan rather than guess the stored mtime
+	p.st.Base[rel] = want
+	p.c.log.Info("downloaded", "folder", p.f.Name, "path", rel)
+	return nil
+}
+
+func (p *pass) deleteLocal(rel string, le tree.Entry) error {
+	if err := tree.Remove(p.f.Path, rel, &le); err != nil {
+		if moved(err) {
+			p.again = true
+			return nil
+		}
+		return err
+	}
+	delete(p.st.Base, rel)
+	delete(p.st.Cache, rel)
+	p.c.log.Info("deleted locally", "folder", p.f.Name, "path", rel)
+	return nil
+}
+
+func (p *pass) deleteRemote(rel, server string) error {
+	hdr := map[string]string{"If-Match": proto.ETag(server)}
+	resp, err := p.c.do(p.ctx, "DELETE", fileURL(p.addr, p.f.Name, rel), hdr, nil, 0)
+	if err != nil {
+		return err
+	}
+	defer drain(resp)
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNotFound:
+		delete(p.st.Base, rel)
+		p.c.log.Info("deleted on server", "folder", p.f.Name, "path", rel)
+	case http.StatusPreconditionFailed:
+		p.again = true
+	default:
+		return statusErr("DELETE", resp)
+	}
+	return nil
+}
+
+// conflict keeps the local file under a conflict name and takes the
+// server's version under the original one. The copy is uploaded as a
+// new file by the next round.
+func (p *pass) conflict(rel string, le tree.Entry, server string) error {
+	p.again = true
+	name := ConflictName(rel, p.c.cfg.Device, time.Now())
+	if err := tree.Rename(p.f.Path, rel, name, &le); err != nil {
+		if moved(err) {
+			return nil
+		}
+		return err
+	}
+	delete(p.st.Cache, rel)
+	p.c.log.Warn("conflict: local version kept as a copy", "folder", p.f.Name, "path", rel, "copy", name)
+	p.c.notify(Event{Kind: "conflict", Folder: p.f.Name, Path: name})
+	return p.download(rel, nil, server)
+}
