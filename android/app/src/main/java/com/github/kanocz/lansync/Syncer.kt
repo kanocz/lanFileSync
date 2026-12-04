@@ -157,7 +157,7 @@ object Syncer {
             ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         val n = Notification.Builder(ctx, CONFLICTS)
-            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setSmallIcon(R.drawable.ic_sync)
             .setContentTitle("lansync: conflict")
             .setContentText("${e.folder}/${e.path}")
             .setContentIntent(open)
