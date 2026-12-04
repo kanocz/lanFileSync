@@ -60,12 +60,13 @@ func SafeRel(rel string) bool {
 		!Ignored(rel)
 }
 
-func entryOf(fi fs.FileInfo) Entry {
+// EntryOf returns the size and mtime of fi with no hash.
+func EntryOf(fi fs.FileInfo) Entry {
 	return Entry{Size: fi.Size(), Mtime: fi.ModTime().UnixNano()}
 }
 
-// same reports whether fi still describes the file e was built from.
-func (e Entry) same(fi fs.FileInfo) bool {
+// Matches reports whether fi still describes the file e was built from.
+func (e Entry) Matches(fi fs.FileInfo) bool {
 	return fi.Mode().IsRegular() && e.Size == fi.Size() && e.Mtime == fi.ModTime().UnixNano()
 }
 
@@ -85,9 +86,9 @@ func HashFile(p string) (Entry, error) {
 	if _, err := io.Copy(h, f); err != nil {
 		return Entry{}, err
 	}
-	e := entryOf(before)
+	e := EntryOf(before)
 	after, err := os.Stat(p)
-	if err != nil || !e.same(after) {
+	if err != nil || !e.Matches(after) {
 		return Entry{}, ErrChanged
 	}
 	e.Hash = hex.EncodeToString(h.Sum(nil))
@@ -132,7 +133,7 @@ func Scan(root string, cache Index) (Index, error) {
 		if err != nil {
 			return err
 		}
-		if c, ok := cache[rel]; ok && c.same(fi) {
+		if c, ok := cache[rel]; ok && c.Matches(fi) {
 			idx[rel] = c
 			return nil
 		}

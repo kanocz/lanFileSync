@@ -41,7 +41,7 @@ func stat(t *testing.T, p string) *Entry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := entryOf(fi)
+	e := EntryOf(fi)
 	return &e
 }
 

@@ -43,7 +43,7 @@ func check(p string, expect *Entry) error {
 		return err
 	case expect == nil:
 		return fmt.Errorf("%s appeared: %w", p, ErrChanged)
-	case !expect.same(fi):
+	case !expect.Matches(fi):
 		return fmt.Errorf("%s: %w", p, ErrChanged)
 	}
 	return nil
