@@ -39,6 +39,22 @@ object Net {
         }
     }
 
+    /**
+     * What a vpn rule can be filled with right now: the subnet of each
+     * address on a VPN that is up. Android gives other apps no name for
+     * a VPN, so its address is all there is to tell one from another.
+     */
+    fun vpnSubnets(ctx: Context): List<String> {
+        val cm = cm(ctx)
+        @Suppress("DEPRECATION")
+        return cm.allNetworks
+            .filter { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+            .flatMap { cm.getLinkProperties(it)?.linkAddresses.orEmpty() }
+            .filterNot { it.address.isLinkLocalAddress }
+            .map { subnetOf(it.address, it.prefixLength) }
+            .distinct()
+    }
+
     /** Whether a network of this transport is up. */
     fun has(ctx: Context, transport: Int): Boolean {
         val cm = cm(ctx)
@@ -47,7 +63,6 @@ object Net {
     }
 
     fun json(ctx: Context): String = networkJson(ssid(ctx), ifaces(ctx))
-    fun describe(ctx: Context): String = describeNetwork(ssid(ctx), ifaces(ctx))
 
     /** A request that matches every network, VPNs included. */
     fun anyNetwork(): NetworkRequest =

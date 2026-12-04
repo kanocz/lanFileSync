@@ -233,7 +233,11 @@ the old version only when it was built on the same machine. Otherwise the
 app has to be uninstalled first, and its config goes with it.
 
 Open the app and fill in the form: device name, key, server rules and
-folders. "Paste key" takes the key from the clipboard. A folder path is a
+folders. "Paste key" takes the key from the clipboard. In a `wifi` or `vpn`
+rule, "Use current" fills in the Wi-Fi the phone is on or the VPN that is
+up. Android gives other apps no name for a VPN, so a `vpn` rule holds its
+address with the prefix length of the tunnel interface; with WireGuard that
+is usually the phone's own address as a `/32`. A folder path is a
 plain path in shared storage, such as `/storage/emulated/0/Sync/keepass`;
 "Browse" picks one. "Save" has the core check the config and shows what is
 wrong with it. The config is kept in the app's private storage and is left
@@ -268,7 +272,8 @@ same server, the pass stops.
 
 The "Network" line under the status shows what the rules are checked
 against: the Wi-Fi name as Android reports it, and the addresses of each
-network. It does what `lansync client -check` does on a desktop.
+network. It follows the network while the screen is open. It does what
+`lansync client -check` does on a desktop.
 
 Limits of the Android app:
 

@@ -1,5 +1,6 @@
 package com.github.kanocz.lansync
 
+import java.net.InetAddress
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,4 +34,14 @@ fun describeNetwork(ssid: String, ifaces: List<Iface>): String {
         if (addrs.isEmpty()) null else "${if (i.tunnel) "VPN" else i.name} ${addrs.joinToString(", ")}"
     }
     return (listOf(wifi) + nets.ifEmpty { listOf("no addresses") }).joinToString(" · ")
+}
+
+/** addr/prefix with the host bits cleared: the form a vpn or subnet rule takes. */
+fun subnetOf(addr: InetAddress, prefix: Int): String {
+    val b = addr.address
+    for (i in b.indices) {
+        val keep = (prefix - 8 * i).coerceIn(0, 8)
+        b[i] = (b[i].toInt() and (0xFF shl (8 - keep))).toByte()
+    }
+    return "${InetAddress.getByAddress(b).hostAddress}/$prefix"
 }

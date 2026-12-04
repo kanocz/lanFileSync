@@ -1,5 +1,6 @@
 package com.github.kanocz.lansync
 
+import java.net.InetAddress
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,5 +42,15 @@ class NetworkFactsTest {
         assertEquals("Wi-Fi \"HomeNet\" · wlan0 192.168.1.23 · VPN 10.8.0.5", describeNetwork("HomeNet", ifaces))
         assertEquals("no Wi-Fi name · wlan0 192.168.1.23", describeNetwork("", ifaces.take(1)))
         assertEquals("no Wi-Fi name · no addresses", describeNetwork("", emptyList()))
+    }
+
+    @Test fun subnetOf() {
+        fun at(addr: String, prefix: Int) = subnetOf(InetAddress.getByName(addr), prefix)
+        // WireGuard gives the phone one address; the rule is that address.
+        assertEquals("10.8.0.5/32", at("10.8.0.5", 32))
+        assertEquals("10.8.0.0/24", at("10.8.0.5", 24))
+        assertEquals("10.8.0.0/22", at("10.8.3.77", 22))
+        assertEquals("0.0.0.0/0", at("10.8.0.5", 0))
+        assertEquals("fd00:0:0:0:0:0:0:0/64", at("fd00::5", 64))
     }
 }

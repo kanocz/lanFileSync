@@ -29,6 +29,9 @@ class MainActivity : ComponentActivity() {
     private var configured by mutableStateOf(false)
     private var fileAccess by mutableStateOf(false)
     private var network by mutableStateOf("")
+    private var ssid by mutableStateOf("")
+    private var vpns by mutableStateOf(emptyList<String>())
+    private var netWatch: AutoCloseable? = null
     private var perms by mutableStateOf(emptyList<Perm>())
 
     private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -50,7 +53,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val status by Syncer.status.collectAsState()
             LansyncTheme {
-                Screen(status, configured, fileAccess, network, saved, perms, onSync = ::sync, onSave = ::save)
+                Screen(status, configured, fileAccess, network, ssid, vpns, saved, perms, onSync = ::sync, onSave = ::save)
             }
         }
     }
@@ -59,6 +62,9 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         Syncer.schedule(this)
         sync()
+        // The form offers the current Wi-Fi and VPN, and those change
+        // while the screen is up (quick settings do not pause it).
+        netWatch = Net.watch(this) { runOnUiThread(::refresh) }
     }
 
     // Permissions change in system settings while the screen is paused.
@@ -69,6 +75,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        netWatch?.close()
+        netWatch = null
         // Android may freeze the process now and thaw it on another
         // network, so the pass moves to background work, which is stopped
         // and restarted by the rules of WorkManager.
@@ -127,7 +135,9 @@ class MainActivity : ComponentActivity() {
     private fun refresh() {
         configured = Syncer.readConfig(this) != null
         fileAccess = Environment.isExternalStorageManager()
-        network = Net.describe(this)
+        ssid = Net.ssid(this)
+        vpns = Net.vpnSubnets(this)
+        network = describeNetwork(ssid, Net.ifaces(this))
         val fine = granted(Manifest.permission.ACCESS_FINE_LOCATION)
         perms = listOf(
             Perm("All files access", fileAccess, "The folders are in shared storage.") {

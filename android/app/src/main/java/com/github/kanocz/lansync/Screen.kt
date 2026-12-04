@@ -68,6 +68,8 @@ fun Screen(
     configured: Boolean,
     fileAccess: Boolean,
     network: String,
+    ssid: String, // the Wi-Fi the phone is on, "" when unknown
+    vpns: List<String>, // the subnets of the VPNs that are up
     saved: ConfigForm,
     perms: List<Perm>,
     onSync: () -> Unit,
@@ -91,7 +93,7 @@ fun Screen(
         ) {
             StatusBlock(status, sum, network, onSync)
             ConflictsBlock(status)
-            ConfigBlock(form, { form = it; saveError = null }, saveError) { saveError = onSave(form) }
+            ConfigBlock(form, { form = it; saveError = null }, ssid, vpns, saveError) { saveError = onSave(form) }
             PermsBlock(perms.filter { !it.wifiOnly || form.hasWifiRule })
         }
     }
@@ -157,7 +159,14 @@ private fun ConflictsBlock(status: Status) {
 }
 
 @Composable
-private fun ConfigBlock(form: ConfigForm, onChange: (ConfigForm) -> Unit, error: String?, onSave: () -> Unit) {
+private fun ConfigBlock(
+    form: ConfigForm,
+    onChange: (ConfigForm) -> Unit,
+    ssid: String,
+    vpns: List<String>,
+    error: String?,
+    onSave: () -> Unit,
+) {
     val ctx = LocalContext.current
     var showKey by remember { mutableStateOf(false) }
     var browsing by remember { mutableIntStateOf(-1) } // index of the folder row a directory is picked for
@@ -200,13 +209,35 @@ private fun ConfigBlock(form: ConfigForm, onChange: (ConfigForm) -> Unit, error:
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        KindPicker(r.kind) { k -> onChange(form.copy(rules = form.rules.replaced(i) { it.copy(kind = k) })) }
+                        KindPicker(r.kind) { k -> onChange(form.copy(rules = form.rules.replaced(i) { it.copy(kind = k, value = "") })) }
                         TextButton(onClick = { onChange(form.copy(rules = form.rules.without(i))) }) { Text("Remove") }
                     }
                     if (r.kind != RuleKind.ALWAYS) {
                         Field(if (r.kind == RuleKind.WIFI) "Wi-Fi name" else "Subnet, such as 10.8.0.0/24", r.value) { v ->
                             onChange(form.copy(rules = form.rules.replaced(i) { it.copy(value = v) }))
                         }
+                    }
+                    // The network the phone is on now, one tap away.
+                    val current = when (r.kind) {
+                        RuleKind.WIFI -> listOf(ssid).filter { it.isNotEmpty() }
+                        RuleKind.VPN -> vpns
+                        else -> null
+                    }
+                    if (current != null && current.isEmpty()) {
+                        Text(
+                            if (r.kind == RuleKind.WIFI) {
+                                "No Wi-Fi name now. Connect to the Wi-Fi; the name needs the Location permission below."
+                            } else {
+                                "No VPN is up now. Connect it to pick its address here."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    for (c in current.orEmpty()) {
+                        if (c == r.value) continue
+                        TextButton(onClick = {
+                            onChange(form.copy(rules = form.rules.replaced(i) { it.copy(value = c) }))
+                        }) { Text("Use current: $c") }
                     }
                     Field("Server, such as 192.168.1.10:7443", r.addr) { v ->
                         onChange(form.copy(rules = form.rules.replaced(i) { it.copy(addr = v) }))
