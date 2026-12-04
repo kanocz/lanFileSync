@@ -2,6 +2,13 @@
 
 `lansync` keeps folders identical on several machines inside a LAN or VPN.
 It was written to keep one KeePassXC database current on five or six devices.
+Nothing in it is specific to KeePassXC: it syncs any folder of ordinary
+files, such as notes, documents or configs.
+
+There is no size limit, but the design favours folders that are not too
+large. A changed file is sent whole, an interrupted transfer starts over,
+every pass lists the whole folder on both sides, and each device keeps up to
+10 old versions of every file it replaces.
 
 One Linux machine runs the server and is always on. Every other device is a
 client that talks only to that server, and only while it is on a network you
