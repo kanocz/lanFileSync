@@ -74,6 +74,19 @@ func Sync(configJSON, networkJSON string, l Listener) (bool, error) {
 	}
 	defer pass.Unlock()
 
+	// Cancel must work from the first event on: the app checks the
+	// network again when it hears which server the core picked.
+	ctx, stop := context.WithCancel(context.Background())
+	mu.Lock()
+	cancel = stop
+	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		cancel = nil
+		mu.Unlock()
+		stop()
+	}()
+
 	emit := func(e client.Event) {
 		l.OnEvent(strings.TrimSuffix(string(e.Wire().Line()), "\n"))
 	}
@@ -87,17 +100,6 @@ func Sync(configJSON, networkJSON string, l Listener) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-
-	ctx, stop := context.WithCancel(context.Background())
-	mu.Lock()
-	cancel = stop
-	mu.Unlock()
-	defer func() {
-		mu.Lock()
-		cancel = nil
-		mu.Unlock()
-		stop()
-	}()
 	return true, c.SyncAll(ctx, addr)
 }
 

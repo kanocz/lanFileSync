@@ -137,6 +137,39 @@ func TestCheck(t *testing.T) {
 	if err := Check("not json"); err == nil {
 		t.Error("garbage accepted")
 	}
+	// What the form sends for a wifi rule whose name was left empty.
+	half := strings.Replace(good, `{"addr":`, `{"wifi":"","addr":`, 1)
+	if err := Check(half); err == nil || !strings.Contains(err.Error(), "wifi") {
+		t.Errorf("empty wifi name: err = %v, want one that names wifi", err)
+	}
+}
+
+// cancelOnNetwork cancels the pass as soon as the core has named its server.
+type cancelOnNetwork struct{ rec }
+
+func (c *cancelOnNetwork) OnEvent(line string) {
+	c.rec.OnEvent(line)
+	if strings.Contains(line, `"event":"network"`) {
+		Cancel()
+	}
+}
+
+// The app checks the network once more when the core announces its
+// server; a cancel from there must stop the pass before it connects.
+func TestCancelFromTheNetworkEvent(t *testing.T) {
+	s := startServer(t)
+	cfg := cfgJSON(t, []config.Rule{{Addr: s.addr}}, config.Folder{Name: "docs", Path: t.TempDir()})
+	var l cancelOnNetwork
+	ran, err := Sync(cfg, noNet, &l)
+	if !ran || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Sync = %v, %v; want true, context.Canceled", ran, err)
+	}
+	if n := s.conns.Load(); n != 0 {
+		t.Fatalf("%d connections after a cancel on the network event", n)
+	}
+	if got := l.got(); len(got) != 1 {
+		t.Fatalf("events after the cancel: %q", got)
+	}
 }
 
 func TestPick(t *testing.T) {

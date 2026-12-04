@@ -255,7 +255,9 @@ screen that shows its state:
 A pass runs:
 
 - when the app is opened, and on "Sync now";
-- when Wi-Fi or a VPN comes up;
+- when Wi-Fi or a VPN comes up, if an earlier pass ran while it was down
+  (Android reports such an event once, so each pass asks again for the
+  networks that are absent at that moment);
 - every 15 minutes.
 
 Each pass syncs every folder once and closes its connections. There is no

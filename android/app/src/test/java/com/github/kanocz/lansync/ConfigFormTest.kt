@@ -40,6 +40,18 @@ class ConfigFormTest {
         assertEquals(odd, ConfigForm.fromJson(odd.toJson()))
     }
 
+    // The core refuses a condition that is present but empty. If the form
+    // dropped the field instead, a wifi rule without a name would be saved
+    // as a rule that matches every network.
+    @Test fun emptyConditionIsSentNotDropped() {
+        for (blank in listOf("", "   ")) {
+            val rule = JSONObject(form.copy(rules = listOf(RuleRow(RuleKind.WIFI, blank, "192.168.1.10:7443"))).toJson())
+                .getJSONArray("servers").getJSONObject(0)
+            assertTrue(rule.has("wifi"))
+            assertEquals("", rule.getString("wifi"))
+        }
+    }
+
     @Test fun hasWifiRule() {
         assertTrue(form.hasWifiRule)
         assertFalse(form.copy(rules = form.rules.drop(1)).hasWifiRule)

@@ -157,3 +157,27 @@ func TestParse(t *testing.T) {
 		t.Fatalf("Parse = %+v, Load = %+v", got, want)
 	}
 }
+
+// A condition that is present but empty must not turn the rule into one
+// that matches every network.
+func TestParseRejectsEmptyCondition(t *testing.T) {
+	for _, field := range []string{"wifi", "vpn", "subnet"} {
+		for _, value := range []string{"", "  "} {
+			body := `{"servers":[{"` + field + `":"` + value + `","addr":"192.168.1.10:7443"}]}`
+			_, err := Parse([]byte(body))
+			if err == nil || !strings.Contains(err.Error(), field) {
+				t.Errorf("%s: err = %v, want one that names %s", body, err, field)
+			}
+		}
+	}
+	if _, err := Parse([]byte(`{"servers":[{"addr":"192.168.1.10:7443"}]}`)); err != nil {
+		t.Errorf("rule without a condition rejected: %v", err)
+	}
+	if _, err := Parse([]byte(`{"servers":[{"wifi":"Home","addr":"192.168.1.10:7443","bogus":1}]}`)); err == nil {
+		t.Error("unknown field inside a rule accepted")
+	}
+	c, err := Parse([]byte(`{"servers":[{"wifi":"Home","addr":"192.168.1.10:7443"}]}`))
+	if err != nil || c.Servers[0] != (Rule{Wifi: "Home", Addr: "192.168.1.10:7443"}) {
+		t.Errorf("Parse = %+v, %v", c, err)
+	}
+}

@@ -33,6 +33,38 @@ type Rule struct {
 	Addr   string `json:"addr"`
 }
 
+// UnmarshalJSON refuses a condition that is present but empty. Left
+// alone it would read as no condition at all, and a wifi rule whose name
+// was never filled in would match every network.
+func (r *Rule) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Wifi   *string `json:"wifi"`
+		VPN    *string `json:"vpn"`
+		Subnet *string `json:"subnet"`
+		Addr   string  `json:"addr"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	*r = Rule{Addr: raw.Addr}
+	for _, c := range []struct {
+		name string
+		from *string
+		to   *string
+	}{{"wifi", raw.Wifi, &r.Wifi}, {"vpn", raw.VPN, &r.VPN}, {"subnet", raw.Subnet, &r.Subnet}} {
+		if c.from == nil {
+			continue
+		}
+		if strings.TrimSpace(*c.from) == "" {
+			return fmt.Errorf("rule for %q: %s is empty; leave it out for a rule that always matches", raw.Addr, c.name)
+		}
+		*c.to = *c.from
+	}
+	return nil
+}
+
 type Folder struct {
 	Name string `json:"name"`
 	Path string `json:"path"`

@@ -22,12 +22,16 @@ import com.github.kanocz.lansync.core.mobile.Mobile
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
-import kotlin.coroutines.resume
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
 
 private const val TAG = "lansync"
 private const val CONFLICTS = "conflicts"
@@ -96,31 +100,17 @@ object Syncer {
             update(ctx) { it.copy(problem = "No file access") }
             return Outcome.FAILED
         }
+        try {
+            Mobile.check(config)
+        } catch (e: Exception) {
+            update(ctx) { it.copy(problem = e.message ?: "invalid config") }
+            return Outcome.FAILED
+        }
         var result = Outcome.FAILED
         try {
-            val addr = Mobile.pick(config, Net.json(ctx))
-            val pickNow = {
-                try {
-                    Mobile.pick(config, Net.json(ctx))
-                } catch (e: Exception) {
-                    ""
-                }
-            }
-            // Connections must stop as soon as the network stops matching.
-            val watch = Net.watch(ctx) { if (shouldCancel(addr, pickNow())) Mobile.cancel() }
-            val (ran, error) = watch.use { pass(ctx, config) }
+            val (ran, error) = pass(ctx, config)
             result = outcome(ran, error)
             if (error != null) Log.w(TAG, "pass ended: $error")
-            // A pass cut short by a network change still shows the old server.
-            val now = pickNow()
-            if (result != Outcome.BUSY && shouldCancel(addr, now)) {
-                update(ctx) { it.apply(CoreEvent("network", null, null, null, now.ifEmpty { null }, emptyList()), 0) }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // The config did not pass the core's check.
-            update(ctx) { it.copy(problem = e.message ?: "error") }
         } finally {
             if (result != Outcome.BUSY) update(ctx) { it.settled() }
             arm(ctx)
@@ -128,24 +118,72 @@ object Syncer {
         return result
     }
 
-    /** Calls the core on a thread of its own; cancelling the coroutine cancels the pass. */
-    private suspend fun pass(ctx: Context, config: String): Pair<Boolean, String?> =
-        suspendCancellableCoroutine { cont ->
-            cont.invokeOnCancellation { Mobile.cancel() }
-            val network = Net.json(ctx)
-            thread(name = "lansync-pass") {
-                val r = try {
-                    Mobile.sync(config, network, Listener { line -> onEvent(ctx, line) }) to null
-                } catch (e: Exception) {
-                    true to (e.message ?: "error")
-                }
-                if (cont.isActive) cont.resume(r)
+    /**
+     * Calls the core on a thread of its own and returns when the core
+     * has returned, also when the coroutine is cancelled: the status
+     * must not be settled, nor the watcher dropped, under a live pass.
+     *
+     * Connections must stop as soon as the network stops matching. The
+     * core says which server it picked in its first event; from then on
+     * every change of the network is checked against that address.
+     */
+    private suspend fun pass(ctx: Context, config: String): Pair<Boolean, String?> {
+        val job = currentCoroutineContext().job
+        val server = AtomicReference<String?>(null) // null until the core has picked
+        val done = CompletableDeferred<Pair<Boolean, String?>>()
+        val pickNow = {
+            try {
+                Mobile.pick(config, Net.json(ctx))
+            } catch (e: Exception) {
+                ""
             }
         }
+        val watch = Net.watch(ctx) {
+            val addr = server.get()
+            if (addr != null && !done.isCompleted && shouldCancel(addr, pickNow())) Mobile.cancel()
+        }
+        try {
+            val network = Net.json(ctx)
+            thread(name = "lansync-pass") {
+                val listener = Listener { line ->
+                    val e = decodeEvent(line) ?: return@Listener
+                    onEvent(ctx, e)
+                    if (e.event == "network") {
+                        val addr = e.server.orEmpty()
+                        server.set(addr)
+                        // The network may have changed since it was read, and
+                        // a cancel sent before the core could take it was lost.
+                        if (!job.isActive || shouldCancel(addr, pickNow())) Mobile.cancel()
+                    }
+                }
+                done.complete(
+                    try {
+                        Mobile.sync(config, network, listener) to null
+                    } catch (e: Exception) {
+                        true to (e.message ?: "error")
+                    },
+                )
+            }
+            return try {
+                done.await()
+            } catch (e: CancellationException) {
+                Mobile.cancel()
+                withContext(NonCancellable) { done.await() }
+                throw e
+            }
+        } finally {
+            watch.close()
+            // A pass cut short by a network change still shows the old server.
+            val addr = server.get()
+            val now = pickNow()
+            if (addr != null && addr.isNotEmpty() && shouldCancel(addr, now)) {
+                update(ctx) { it.apply(CoreEvent("network", null, null, null, now.ifEmpty { null }, emptyList()), 0) }
+            }
+        }
+    }
 
     // Called on the core's threads.
-    private fun onEvent(ctx: Context, line: String) {
-        val e = decodeEvent(line) ?: return
+    private fun onEvent(ctx: Context, e: CoreEvent) {
         update(ctx) { it.apply(e, System.currentTimeMillis()) }
         if (e.event == "conflict") notifyConflict(ctx, e)
     }
