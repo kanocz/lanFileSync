@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kanocz/lanFileSync/internal/tlskey"
+	"github.com/kanocz/lanFileSync/internal/watch"
 )
 
 // bindRetry is how long Serve waits before trying an address again.
@@ -61,4 +62,45 @@ func (s *Server) Serve(ctx context.Context) error {
 	hs.Shutdown(sctx)
 	wg.Wait()
 	return nil
+}
+
+// Pauses of Run. Variables so that tests can shorten them.
+var (
+	quietPeriod  = 500 * time.Millisecond // silence required after a file event
+	safetyRescan = 10 * time.Minute       // rescan in case an event was lost
+)
+
+// Run serves until ctx ends and rescans a folder whenever watch signals
+// a change in it, so clients waiting on that folder hear about edits
+// made directly on the server.
+func (s *Server) Run(ctx context.Context, watch func(ctx context.Context, root string) (<-chan struct{}, error)) error {
+	for _, f := range s.folders {
+		go s.follow(ctx, f, watch)
+	}
+	return s.Serve(ctx)
+}
+
+func (s *Server) follow(ctx context.Context, f *folder, watchFn func(ctx context.Context, root string) (<-chan struct{}, error)) {
+	tick := time.NewTicker(safetyRescan)
+	defer tick.Stop()
+	var changed <-chan struct{}
+	for {
+		if changed == nil {
+			// Retried on every tick: the folder's disk may be mounted later.
+			if ch, err := watchFn(ctx, f.root); err != nil {
+				s.log.Warn("folder not watched", "folder", f.name, "err", err)
+			} else {
+				changed = watch.Debounce(ctx, ch, quietPeriod)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		case <-tick.C:
+		}
+		if err := s.Rescan(f.name); err != nil {
+			s.log.Warn("rescan failed", "folder", f.name, "err", err)
+		}
+	}
 }

@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,6 +49,8 @@ type world struct {
 	srv     *server.Server
 	addr    string
 	handler http.Handler // what the listener serves; swappable
+	ts      *httptest.Server
+	conns   atomic.Int64 // TCP connections accepted
 
 	mu     sync.Mutex
 	reqs   []string            // "METHOD /path"
@@ -70,8 +74,14 @@ func (w *world) serveTLS() {
 		h.ServeHTTP(rw, r)
 	}))
 	ts.TLS = sc
+	ts.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			w.conns.Add(1)
+		}
+	}
 	ts.StartTLS()
 	w.t.Cleanup(ts.Close)
+	w.ts = ts
 	w.addr = ts.Listener.Addr().String()
 }
 

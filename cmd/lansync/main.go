@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/kanocz/lanFileSync/internal/config"
 	"github.com/kanocz/lanFileSync/internal/netcond"
 	"github.com/kanocz/lanFileSync/internal/server"
+	"github.com/kanocz/lanFileSync/internal/watch"
 )
 
 const usage = `usage:
@@ -80,7 +82,7 @@ func runServer(ctx context.Context, log *slog.Logger, args []string) error {
 	if err != nil {
 		return err
 	}
-	return srv.Serve(ctx)
+	return srv.Run(ctx, watch.Watch)
 }
 
 func runClient(ctx context.Context, log *slog.Logger, args []string) error {
@@ -99,21 +101,34 @@ func runClient(ctx context.Context, log *slog.Logger, args []string) error {
 	if *check {
 		return netCheck(cfg)
 	}
-	c, err := client.New(cfg, log, func(e client.Event) {
-		log.Warn(e.Kind, "folder", e.Folder, "path", e.Path, "err", e.Err)
-	})
+	c, err := client.New(cfg, log, notify)
 	if err != nil {
 		return err
 	}
-	if !*once {
-		return errors.New("continuous mode is not built yet; use -once")
+	if *once {
+		addr := netcond.Pick(cfg.Servers, netcond.Probe())
+		if addr == "" {
+			log.Info("no matching network; nothing was contacted")
+			return nil
+		}
+		return syncOnce(ctx, c, cfg, addr)
 	}
-	addr := netcond.Pick(cfg.Servers, netcond.Probe())
-	if addr == "" {
-		log.Info("no matching network; nothing was contacted")
-		return nil
+	netEvents, err := netcond.Events(ctx)
+	if err != nil {
+		return fmt.Errorf("network change events: %w", err)
 	}
-	return syncOnce(ctx, c, cfg, addr)
+	return c.Run(ctx, client.RunDeps{Probe: netcond.Probe, NetEvents: netEvents, Watch: watch.Watch})
+}
+
+// notify shows a conflict on the desktop where notify-send exists
+// (Linux). Sync errors are already in the log.
+func notify(e client.Event) {
+	if e.Kind != "conflict" {
+		return
+	}
+	if bin, err := exec.LookPath("notify-send"); err == nil {
+		exec.Command(bin, "lansync: conflict", e.Folder+"/"+e.Path).Start()
+	}
 }
 
 // netCheck shows what the network rules see, for working out why the

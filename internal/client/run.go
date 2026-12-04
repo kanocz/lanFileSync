@@ -1,0 +1,143 @@
+package client
+
+import (
+	"context"
+	"reflect"
+	"sync"
+	"time"
+
+	"github.com/kanocz/lanFileSync/internal/config"
+	"github.com/kanocz/lanFileSync/internal/netcond"
+	"github.com/kanocz/lanFileSync/internal/watch"
+)
+
+// WatchFunc signals on the returned channel whenever something changes
+// under root.
+type WatchFunc func(ctx context.Context, root string) (<-chan struct{}, error)
+
+// RunDeps is what Run needs from the platform.
+type RunDeps struct {
+	Probe     func() netcond.Snapshot
+	NetEvents <-chan struct{} // signals that the network may have changed
+	Watch     WatchFunc
+}
+
+// Pauses of Run. Variables so that tests can shorten them.
+var (
+	quietPeriod  = 500 * time.Millisecond // silence required after a file event
+	retryMin     = 5 * time.Second        // first pause after a failed pass
+	retryMax     = 60 * time.Second       // the pause doubles up to this
+	safetyRescan = 10 * time.Minute       // full pass in case an event was lost
+	netSettle    = time.Second            // let a network change finish before probing
+)
+
+// sleep waits for d or until ctx ends, and reports whether d elapsed.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// Run keeps every folder in sync until ctx ends.
+//
+// While no network rule matches, Run opens no connection and only waits
+// for the network to change.
+func (c *Client) Run(ctx context.Context, d RunDeps) error {
+	// Watchers outlive network changes: a file saved while offline leaves
+	// a pending signal, and the first pass after reconnecting scans anyway.
+	local := map[string]<-chan struct{}{}
+	for _, f := range c.cfg.Folders {
+		ch, err := d.Watch(ctx, f.Path)
+		if err != nil {
+			// A nil channel never fires; the folder still gets the safety rescan.
+			c.log.Warn("folder not watched", "folder", f.Name, "err", err)
+			continue
+		}
+		local[f.Name] = watch.Debounce(ctx, ch, quietPeriod)
+	}
+
+	for {
+		snap := d.Probe()
+		addr := netcond.Pick(c.cfg.Servers, snap)
+
+		connCtx, drop := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		if addr == "" {
+			c.log.Info("no matching network; not contacting any server")
+		} else {
+			c.log.Info("network matched", "server", addr)
+			for _, f := range c.cfg.Folders {
+				wg.Go(func() { c.keepSynced(connCtx, addr, f, local[f.Name]) })
+			}
+		}
+
+		// Stay here until the network really changes. The routing socket
+		// also reports changes that leave the picture as it was.
+		for changed := false; !changed; {
+			select {
+			case <-ctx.Done():
+				drop()
+				wg.Wait()
+				return ctx.Err()
+			case <-d.NetEvents:
+				sleep(ctx, netSettle)
+				select {
+				case <-d.NetEvents: // collapse the burst
+				default:
+				}
+				changed = !reflect.DeepEqual(d.Probe(), snap)
+			}
+		}
+		drop()
+		wg.Wait()
+	}
+}
+
+// keepSynced syncs one folder against addr until ctx ends: once now,
+// then after every local change, every change on the server, and every
+// safetyRescan.
+func (c *Client) keepSynced(ctx context.Context, addr string, f config.Folder, local <-chan struct{}) {
+	retry := retryMin
+	for ctx.Err() == nil {
+		seq, err := c.SyncFolder(ctx, addr, f)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			c.log.Warn("sync failed, will retry", "folder", f.Name, "in", retry, "err", err)
+			c.notify(Event{Kind: "error", Folder: f.Name, Err: err})
+			sleep(ctx, retry)
+			retry = min(retry*2, retryMax)
+			continue
+		}
+		retry = retryMin
+
+		waitCtx, stopWait := context.WithCancel(ctx)
+		remote := make(chan struct{})
+		go func() {
+			defer close(remote)
+			for {
+				got, err := c.Wait(waitCtx, addr, f.Name, seq)
+				if err != nil || got != seq {
+					return // a change, or a broken connection: either way, sync again
+				}
+				// The server's hold time ran out with nothing new; ask again.
+			}
+		}()
+		rescan := time.NewTimer(safetyRescan)
+		select {
+		case <-ctx.Done():
+		case <-local:
+		case <-remote:
+		case <-rescan.C:
+		}
+		rescan.Stop()
+		stopWait()
+		<-remote
+	}
+}
