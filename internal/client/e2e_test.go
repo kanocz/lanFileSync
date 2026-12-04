@@ -778,17 +778,25 @@ func TestSyncedListsConflicts(t *testing.T) {
 			t.Errorf("round %d: conflicts = %v, want [%s]", round, got, ev[0].Path)
 		}
 	}
-	_, got, _ := a.c.syncFolder(ctx, w.addr, a.folder)
+	list := func(p *peer) []string {
+		t.Helper()
+		_, got, err := p.c.syncFolder(ctx, w.addr, p.folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	got := list(a)
 	if len(got) != 1 {
 		t.Fatalf("A, which received the copy, lists %v", got)
 	}
 
 	// Merged and deleted on A: gone from both lists.
 	os.Remove(filepath.Join(a.root, got[0]))
-	if _, got, _ := a.c.syncFolder(ctx, w.addr, a.folder); len(got) != 0 {
+	if got := list(a); len(got) != 0 {
 		t.Errorf("A still lists %v after deleting the copy", got)
 	}
-	if _, got, _ := b.c.syncFolder(ctx, w.addr, b.folder); len(got) != 0 {
+	if got := list(b); len(got) != 0 {
 		t.Errorf("B still lists %v after the deletion arrived", got)
 	}
 }

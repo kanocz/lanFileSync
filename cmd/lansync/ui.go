@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/kanocz/lanFileSync/internal/client"
 	"github.com/kanocz/lanFileSync/internal/config"
@@ -19,11 +20,21 @@ import (
 // one JSON object per line, commands on stdin, events on stdout.
 // testdata/ui-events.jsonl lists every event line.
 type uiLink struct {
-	mu   sync.Mutex
-	out  *json.Encoder
-	ssid string
-	net  chan struct{} // the Wi-Fi name was reported; it may have changed
+	outMu sync.Mutex
+	out   *json.Encoder
+
+	// mu guards the fields below. It is never held across a write, so a
+	// shell that stopped reading cannot keep the core from dropping the name.
+	mu       sync.Mutex
+	ssid     string
+	asked    int           // questions put to the shell
+	answered int           // value of asked when the last name arrived
+	net      chan struct{} // a name arrived; it may differ from the last
 }
+
+// nameTimeout is how long the shell has to confirm the Wi-Fi name after
+// the kernel reported a network change. A variable so tests can shorten it.
+var nameTimeout = 2 * time.Second
 
 // uiEvent is one line to the shell. Empty fields are left out.
 type uiEvent struct {
@@ -49,8 +60,8 @@ func newUILink(out io.Writer) *uiLink {
 }
 
 func (u *uiLink) write(e uiEvent) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
+	u.outMu.Lock()
+	defer u.outMu.Unlock()
 	// A failed write means the shell is gone; stdin closes with it and
 	// ends the run.
 	u.out.Encode(e)
@@ -92,6 +103,7 @@ func (u *uiLink) read(in io.Reader, log *slog.Logger, onSSID, syncNow func()) {
 		if cmd.SSID != nil {
 			u.mu.Lock()
 			u.ssid = *cmd.SSID
+			u.answered = u.asked
 			u.mu.Unlock()
 			select {
 			case u.net <- struct{}{}:
@@ -108,20 +120,53 @@ func (u *uiLink) read(in io.Reader, log *slog.Logger, onSSID, syncNow func()) {
 	}
 }
 
-// either signals whenever a or b does.
-func either(ctx context.Context, a, b <-chan struct{}) <-chan struct{} {
+// askSSID asks the shell to send the Wi-Fi name again.
+func (u *uiLink) askSSID() {
+	u.write(uiEvent{Event: "ask-ssid"})
+}
+
+// netEvents returns the network signal for the client loop: it fires on
+// every kernel event and on every name from the shell.
+//
+// The name the shell sent describes the network as it was then. After a
+// kernel event it may be out of date, so the shell is asked again, and
+// if no name arrives within nameTimeout the core goes on without one. A
+// hung shell, or one whose Wi-Fi notifications broke, then costs the
+// wifi rules instead of leaving an old name in force.
+func (u *uiLink) netEvents(ctx context.Context, kernel <-chan struct{}, log *slog.Logger) <-chan struct{} {
 	out := make(chan struct{}, 1)
+	signal := func() {
+		select {
+		case out <- struct{}{}:
+		default:
+		}
+	}
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-a:
-			case <-b:
-			}
-			select {
-			case out <- struct{}{}:
-			default:
+			case <-u.net:
+				signal()
+			case <-kernel:
+				u.mu.Lock()
+				u.asked++
+				question := u.asked
+				u.mu.Unlock()
+				time.AfterFunc(nameTimeout, func() {
+					u.mu.Lock()
+					dropped := u.answered < question && u.ssid != ""
+					if dropped {
+						u.ssid = ""
+					}
+					u.mu.Unlock()
+					if dropped {
+						log.Warn("the shell did not confirm the Wi-Fi name; going on without one")
+						signal()
+					}
+				})
+				signal()
+				u.askSSID()
 			}
 		}
 	}()
@@ -157,7 +202,7 @@ func runUI(ctx context.Context, cfg *config.Config, log *slog.Logger, in io.Read
 		if nerr != nil {
 			return fmt.Errorf("network change events: %w", nerr)
 		}
-		err = c.Run(ctx, client.RunDeps{Probe: u.probe, NetEvents: either(ctx, netEvents, u.net), Watch: watch.Watch})
+		err = c.Run(ctx, client.RunDeps{Probe: u.probe, NetEvents: u.netEvents(ctx, netEvents, log), Watch: watch.Watch})
 	}
 	select {
 	case <-eof:

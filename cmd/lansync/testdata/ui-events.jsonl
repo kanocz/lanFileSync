@@ -7,3 +7,4 @@
 {"event":"error","folder":"keepass","error":"folder \"keepass\": connection refused"}
 {"event":"error","folder":"docs","path":"отчёт 1.txt","error":"this name cannot be synced"}
 {"event":"conflict","folder":"keepass","path":"db/passwords.conflict-mac-20261204-153000.kdbx"}
+{"event":"ask-ssid"}

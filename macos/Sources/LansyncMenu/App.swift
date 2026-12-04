@@ -50,12 +50,12 @@ func folderLines(_ f: FolderStatus) -> [String] {
 
 // MARK: - Model
 
-/// Owns the core process and the Wi-Fi watcher, and turns the core's
-/// events into the status the menu shows.
+/// Owns the core's supervisor and the Wi-Fi watcher, and turns the
+/// core's events into the status the menu shows.
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var status = Status()
-    @Published private(set) var locationDenied = false
+    @Published private(set) var nameUnavailable = false // Location not allowed: no Wi-Fi name
     @Published private(set) var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     static let configURL = FileManager.default.homeDirectoryForCurrentUser
@@ -64,54 +64,30 @@ final class AppModel: ObservableObject {
         .appending(path: "Library/Logs/lansync.log")
 
     private let wifi = Wifi()
-    private var log: FileHandle?
-    private var core: Core?
-    private var backoff = Backoff()
-    private var restart: Task<Void, Never>?
-    private var restartAtOnce = false // set while a reload waits for the old core to exit
+    private var supervisor: Supervisor?
 
     func start() {
-        log = try? prepareLog(Self.logURL, limit: 1 << 20)
+        // A log that cannot be opened must not keep the core from running.
+        let log = (try? prepareLog(Self.logURL, limit: 1 << 20)) ?? FileHandle.nullDevice
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-        wifi.onChange = { [weak self] name in
-            guard let self else { return }
-            self.locationDenied = self.wifi.denied
-            self.core?.send(ssidLine(name))
-        }
-        wifi.start()
-        launchCore()
-    }
-
-    // Only one core at a time: launchCore does nothing while one is alive.
-    private func launchCore() {
-        restart?.cancel()
-        restart = nil
-        guard core == nil else { return }
-        guard let exe = Bundle.main.url(forAuxiliaryExecutable: "lansync"), let log else {
-            scheduleRestart()
-            return
-        }
-        let c = Core(
-            executable: exe, arguments: ["client", "-c", Self.configURL.path, "-ui"], log: log,
+        let sup = Supervisor(
+            executable: Bundle.main.url(forAuxiliaryExecutable: "lansync"),
+            arguments: ["client", "-c", Self.configURL.path, "-ui"], log: log,
             onLine: { [weak self] in self?.received($0) },
-            onExit: { [weak self] _ in self?.coreExited() })
-        do {
-            try c.start()
-        } catch {
-            scheduleRestart()
-            return
-        }
-        core = c
-        // The core opens no connection until it has this line.
-        c.send(ssidLine(wifi.current()))
+            // The core opens no connection until it has the name.
+            onStart: { [weak self] in self?.sendName() },
+            onStop: { [weak self] in self?.status.coreStopped() })
+        supervisor = sup
+        wifi.onChange = { [weak self] in self?.sendName() }
+        wifi.start()
+        sup.start()
     }
 
-    private func scheduleRestart() {
-        let delay = backoff.next()
-        restart = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            if !Task.isCancelled { self?.launchCore() }
-        }
+    /// Reads the Wi-Fi name and hands it to the core, "" when there is
+    /// none or macOS withholds it.
+    private func sendName() {
+        nameUnavailable = wifi.unavailable
+        supervisor?.send(ssidLine(wifi.current()))
     }
 
     private func received(_ line: String) {
@@ -119,23 +95,14 @@ final class AppModel: ObservableObject {
         status.apply(e, now: Date())
         switch e.event {
         case "hello":
-            backoff.reset() // the config was accepted; the next exit is a new story
+            supervisor?.accepted()
+        case "ask-ssid":
+            // The core saw the network change and wants the name confirmed.
+            sendName()
         case "conflict":
             notifyConflict(folder: e.folder ?? "", path: e.path ?? "")
         default:
             break
-        }
-    }
-
-    private func coreExited() {
-        core = nil
-        status.coreStopped()
-        if restartAtOnce {
-            restartAtOnce = false
-            backoff.reset()
-            launchCore()
-        } else {
-            scheduleRestart()
         }
     }
 
@@ -150,23 +117,16 @@ final class AppModel: ObservableObject {
     // MARK: Menu actions
 
     func syncNow() {
-        if let core {
-            core.send(syncLine)
+        guard let supervisor else { return }
+        if supervisor.isRunning {
+            supervisor.send(syncLine)
         } else {
-            backoff.reset()
-            launchCore()
+            supervisor.start()
         }
     }
 
-    /// The core reads its config once, at start.
     func reloadConfig() {
-        if let core {
-            restartAtOnce = true
-            core.stop()
-        } else {
-            backoff.reset()
-            launchCore()
-        }
+        supervisor?.reload()
     }
 
     func openConfig() {
@@ -213,7 +173,7 @@ final class AppModel: ObservableObject {
     }
 
     func quit() {
-        core?.stop() // the core would also exit on its own once our end of the pipe closes
+        supervisor?.stop() // the core would also exit on its own once our end of the pipe closes
         NSApp.terminate(nil)
     }
 }
@@ -225,7 +185,7 @@ struct MenuContent: View {
 
     var body: some View {
         Text(headline(model.status))
-        if model.locationDenied {
+        if model.nameUnavailable {
             Button("Wi-Fi name unavailable: allow Location…") { model.openLocationSettings() }
         }
         ForEach(model.status.folders, id: \.name) { folder in

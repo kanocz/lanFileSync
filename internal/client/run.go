@@ -31,18 +31,6 @@ var (
 	netSettle    = time.Second            // let a network change finish before probing
 )
 
-// sleep waits for d or until ctx ends, and reports whether d elapsed.
-func sleep(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
-}
-
 // Run keeps every folder in sync until ctx ends.
 //
 // While no network rule matches, Run opens no connection and only waits
@@ -90,16 +78,28 @@ func (c *Client) Run(ctx context.Context, d RunDeps) error {
 				// First stop talking, then let the network settle. A
 				// tunnel that just went down leaves its address routed
 				// through whatever network is underneath.
-				if addr != "" && netcond.Pick(c.cfg.Servers, d.Probe()) != addr {
-					drop()
-					c.hc.CloseIdleConnections()
-					changed = true
+				leave := func() {
+					if addr != "" && !changed && netcond.Pick(c.cfg.Servers, d.Probe()) != addr {
+						drop()
+						c.hc.CloseIdleConnections()
+						changed = true
+					}
 				}
-				sleep(ctx, netSettle)
-				select {
-				case <-d.NetEvents: // collapse the burst
-				default:
+				leave()
+				// Keep listening while it settles: the Wi-Fi name may
+				// arrive after the event that announced the change.
+				settle := time.NewTimer(netSettle)
+				for settling := true; settling; {
+					select {
+					case <-ctx.Done():
+						settling = false
+					case <-settle.C:
+						settling = false
+					case <-d.NetEvents:
+						leave()
+					}
 				}
+				settle.Stop()
 				changed = changed || !reflect.DeepEqual(d.Probe(), snap)
 			}
 		}

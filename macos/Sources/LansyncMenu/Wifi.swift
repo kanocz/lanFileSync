@@ -8,27 +8,34 @@ import CoreWLAN
 /// the config do not match.
 @MainActor
 final class Wifi: NSObject, CWEventDelegate, CLLocationManagerDelegate {
-    /// Called with the current name whenever it, or the permission to
-    /// read it, may have changed.
-    var onChange: (String) -> Void = { _ in }
+    /// Called whenever the name, or the permission to read it, may have
+    /// changed. The receiver reads `current()`.
+    var onChange: () -> Void = {}
 
     private let location = CLLocationManager()
     private let client = CWWiFiClient.shared()
 
-    /// True when the user or a policy refused Location Services.
-    var denied: Bool {
-        let s = location.authorizationStatus
-        return s == .denied || s == .restricted
+    /// macOS hands out the name only in the one state where the user has
+    /// allowed Location Services; not before the question is answered.
+    nonisolated static func nameUnavailable(_ s: CLAuthorizationStatus) -> Bool {
+        s != .authorizedAlways
     }
+
+    var unavailable: Bool { Self.nameUnavailable(location.authorizationStatus) }
 
     func start() {
         location.delegate = self // also triggers locationManagerDidChangeAuthorization
         location.requestWhenInUseAuthorization()
         client.delegate = self
-        // Leaving a network is reported as a link change, joining one as
-        // an SSID change.
-        try? client.startMonitoringEvent(with: .ssidDidChange)
-        try? client.startMonitoringEvent(with: .linkDidChange)
+        // These notifications make a change of name reach the core fast.
+        // Correctness does not rest on them: after every network change
+        // the kernel reports, the core asks for the name again.
+        do {
+            try client.startMonitoringEvent(with: .ssidDidChange)
+            try client.startMonitoringEvent(with: .linkDidChange)
+        } catch {
+            NSLog("lansync: Wi-Fi notifications unavailable: \(error)")
+        }
     }
 
     func current() -> String {
@@ -36,10 +43,13 @@ final class Wifi: NSObject, CWEventDelegate, CLLocationManagerDelegate {
     }
 
     private nonisolated func changed() {
-        Task { @MainActor in self.onChange(self.current()) }
+        Task { @MainActor in self.onChange() }
     }
 
     nonisolated func ssidDidChangeForWiFiInterface(withName interfaceName: String) { changed() }
     nonisolated func linkDidChangeForWiFiInterface(withName interfaceName: String) { changed() }
+    // The Wi-Fi daemon restarted or dropped us: what we last read may be stale.
+    nonisolated func clientConnectionInterrupted() { changed() }
+    nonisolated func clientConnectionInvalidated() { changed() }
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { changed() }
 }

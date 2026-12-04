@@ -361,3 +361,28 @@ func TestSyncNowWithoutNetwork(t *testing.T) {
 		t.Fatalf("%d connections after SyncNow on a network no rule allows", n)
 	}
 }
+
+// In -ui mode the kernel's routing event and the shell's Wi-Fi name are
+// two signals. When the routing event comes first, the name that arrives
+// during the settle pause must still stop the traffic at once.
+func TestNameChangeDuringSettle(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	r := startRunWith(t, a, w.addr, home, func() { netSettle = time.Second })
+	if !eventually(func() bool { return len(a.eventsOf("synced")) > 0 }) {
+		t.Fatal("no initial sync")
+	}
+	time.Sleep(300 * time.Millisecond)
+
+	r.net <- struct{}{} // something changed, but the name still says Home
+	time.Sleep(50 * time.Millisecond)
+	r.network(cafe) // now the name arrives
+	time.Sleep(50 * time.Millisecond)
+	w.clearRequests()
+	write(t, a.root, "b.txt", "saved after leaving")
+	r.fs <- struct{}{}
+	time.Sleep(300 * time.Millisecond) // still inside the settle pause
+	if got := w.requests(""); len(got) != 0 {
+		t.Fatalf("requests after the network stopped matching: %v", got)
+	}
+}

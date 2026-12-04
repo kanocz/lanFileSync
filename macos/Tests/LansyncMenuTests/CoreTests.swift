@@ -133,4 +133,89 @@ private func makeCore(_ path: String, _ args: [String] = [], _ seen: Seen) throw
         #expect(throws: (any Error).self) { try core.start() }
         #expect(!core.isRunning)
     }
+
+    // MARK: Supervisor
+
+    @MainActor
+    private final class Run {
+        var starts = 0
+        var stops = 0
+        var pauses: [TimeInterval] = []
+    }
+
+    /// A supervisor whose pauses are recorded and last `real` seconds.
+    @MainActor
+    private func makeSupervisor(_ path: String?, _ run: Run, pause real: Double = 0.01) throws -> Supervisor {
+        let log = FileManager.default.temporaryDirectory.appending(path: "lansync-test-\(UUID()).log")
+        return Supervisor(
+            executable: path.map { URL(fileURLWithPath: $0) }, arguments: [],
+            log: try prepareLog(log, limit: 1 << 20),
+            pause: { asked in
+                await MainActor.run { run.pauses.append(asked) }
+                try? await Task.sleep(for: .seconds(real))
+            },
+            onLine: { _ in },
+            onStart: { run.starts += 1 },
+            onStop: { run.stops += 1 })
+    }
+
+    @MainActor @Test func restartsWithGrowingPause() async throws {
+        let run = Run()
+        let sup = try makeSupervisor("/usr/bin/false", run)
+        sup.start()
+        #expect(await waitUntil(5) { run.pauses.count >= 3 })
+        sup.stop()
+        #expect(Array(run.pauses.prefix(3)) == [5, 10, 20])
+        #expect(run.starts >= 3)
+        #expect(run.stops >= 3)
+        // Stopped means stopped: no restart is pending.
+        let starts = run.starts
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(run.starts == starts)
+    }
+
+    @MainActor @Test func missingExecutableIsRetried() async throws {
+        let run = Run()
+        let sup = try makeSupervisor(nil, run)
+        sup.start()
+        #expect(await waitUntil { run.pauses.count >= 2 })
+        sup.stop()
+        #expect(Array(run.pauses.prefix(2)) == [5, 10])
+        #expect(run.starts == 0)
+    }
+
+    @MainActor @Test func acceptedResetsThePause() async throws {
+        let run = Run()
+        let sup = try makeSupervisor("/usr/bin/false", run, pause: 0.2)
+        sup.start()
+        #expect(await waitUntil(5) { run.pauses.count == 2 })
+        sup.accepted() // what a hello line does
+        #expect(await waitUntil(5) { run.pauses.count == 3 })
+        sup.stop()
+        #expect(run.pauses == [5, 10, 5])
+    }
+
+    @MainActor @Test func reloadRestartsAtOnce() async throws {
+        let run = Run()
+        let sup = try makeSupervisor("/bin/cat", run)
+        sup.start()
+        #expect(await waitUntil { run.starts == 1 })
+        #expect(sup.isRunning)
+        sup.reload()
+        #expect(await waitUntil(1) { run.starts == 2 })
+        #expect(run.pauses == []) // no waiting between the old core and the new one
+        #expect(run.stops == 1)
+        sup.stop()
+        #expect(await waitUntil { !sup.isRunning })
+    }
+
+    @MainActor @Test func reloadWhileWaitingStartsNow() async throws {
+        let run = Run()
+        let sup = try makeSupervisor("/usr/bin/false", run, pause: 30)
+        sup.start()
+        #expect(await waitUntil { run.pauses.count == 1 }) // now waiting 30 s
+        sup.reload()
+        #expect(await waitUntil(1) { run.starts == 2 })
+        sup.stop()
+    }
 }

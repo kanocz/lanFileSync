@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Testing
 @testable import LansyncMenu
@@ -50,4 +51,13 @@ private let net = #"{"event":"network","server":"192.168.1.10:7443"}"#
     f.skipped = Dictionary(uniqueKeysWithValues: (1...9).map { ("f\($0)", "x") })
     #expect(folderLines(f).count == 1 + 5 + 1)
     #expect(folderLines(f).last == "    … 4 more")
+}
+
+// The menu must explain a missing Wi-Fi name in every state but "allowed",
+// including the one where the question has not been answered yet.
+@Test func nameUnavailableUnlessLocationIsAllowed() {
+    #expect(Wifi.nameUnavailable(.notDetermined))
+    #expect(Wifi.nameUnavailable(.denied))
+    #expect(Wifi.nameUnavailable(.restricted))
+    #expect(!Wifi.nameUnavailable(.authorizedAlways))
 }

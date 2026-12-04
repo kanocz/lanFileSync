@@ -13,10 +13,10 @@ func fixtureLines() throws -> [String] {
 @Test func decodesFixture() throws {
     let lines = try fixtureLines()
     let events = lines.map(decodeEvent)
-    #expect(events.count == 9)
+    #expect(events.count == 10)
     #expect(!events.contains(nil))
     #expect(events.compactMap { $0?.event } == [
-        "hello", "network", "network", "syncing", "synced", "synced", "error", "error", "conflict",
+        "hello", "network", "network", "syncing", "synced", "synced", "error", "error", "conflict", "ask-ssid",
     ])
     #expect(events[0]?.folders == [
         FolderInfo(name: "keepass", path: "/Users/me/Sync/keepass"),
