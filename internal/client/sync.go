@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kanocz/lanFileSync/internal/config"
@@ -50,6 +51,9 @@ type Client struct {
 	hc     *http.Client
 	log    *slog.Logger
 	notify func(Event)
+
+	kickMu sync.Mutex
+	kick   chan struct{} // closed and replaced by SyncNow
 }
 
 func New(cfg *config.Config, log *slog.Logger, notify func(Event)) (*Client, error) {
@@ -68,6 +72,7 @@ func New(cfg *config.Config, log *slog.Logger, notify func(Event)) (*Client, err
 		cfg:    cfg,
 		log:    log,
 		notify: notify,
+		kick:   make(chan struct{}),
 		// No overall timeout: file transfers and long-polls are bounded
 		// by their contexts instead.
 		hc: &http.Client{Transport: &http.Transport{

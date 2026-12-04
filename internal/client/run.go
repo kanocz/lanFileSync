@@ -109,12 +109,28 @@ func (c *Client) Run(ctx context.Context, d RunDeps) error {
 	}
 }
 
+// SyncNow makes every folder that is waiting run a pass at once. It
+// does nothing while no network rule matches: no folder is waiting then.
+func (c *Client) SyncNow() {
+	c.kickMu.Lock()
+	close(c.kick)
+	c.kick = make(chan struct{})
+	c.kickMu.Unlock()
+}
+
+func (c *Client) kicked() <-chan struct{} {
+	c.kickMu.Lock()
+	defer c.kickMu.Unlock()
+	return c.kick
+}
+
 // keepSynced syncs one folder against addr until ctx ends: once now,
-// then after every local change, every change on the server, and every
-// safetyRescan.
+// then after every local change, every change on the server, every
+// SyncNow, and every safetyRescan.
 func (c *Client) keepSynced(ctx context.Context, addr string, f config.Folder, local <-chan struct{}) {
 	retry := retryMin
 	for ctx.Err() == nil {
+		kick := c.kicked() // taken before the pass, so a request made during it is not lost
 		c.notify(Event{Kind: "syncing", Folder: f.Name})
 		seq, conflicts, err := c.syncFolder(ctx, addr, f)
 		if err != nil {
@@ -123,7 +139,13 @@ func (c *Client) keepSynced(ctx context.Context, addr string, f config.Folder, l
 			}
 			c.log.Warn("sync failed, will retry", "folder", f.Name, "in", retry, "err", err)
 			c.notify(Event{Kind: "error", Folder: f.Name, Err: err})
-			sleep(ctx, retry)
+			pause := time.NewTimer(retry)
+			select {
+			case <-ctx.Done():
+			case <-kick:
+			case <-pause.C:
+			}
+			pause.Stop()
 			retry = min(retry*2, retryMax)
 			continue
 		}
@@ -147,6 +169,7 @@ func (c *Client) keepSynced(ctx context.Context, addr string, f config.Folder, l
 		case <-ctx.Done():
 		case <-local:
 		case <-remote:
+		case <-kick:
 		case <-rescan.C:
 		}
 		rescan.Stop()

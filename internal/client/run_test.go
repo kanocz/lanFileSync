@@ -38,7 +38,15 @@ type runner struct {
 // startRun runs p against addr, allowed only on the Wi-Fi network "Home".
 func startRun(t *testing.T, p *peer, addr string, snap netcond.Snapshot) *runner {
 	t.Helper()
+	return startRunWith(t, p, addr, snap, func() {})
+}
+
+// startRunWith is startRun with a chance to change the pauses before Run
+// starts reading them.
+func startRunWith(t *testing.T, p *peer, addr string, snap netcond.Snapshot, tune func()) *runner {
+	t.Helper()
 	fastTimings(t)
+	tune()
 	p.c.cfg.Servers = []config.Rule{{Wifi: "Home", Addr: addr}}
 	r := &runner{p: p, net: make(chan struct{}, 1), fs: make(chan struct{}, 1)}
 	r.snap.Store(&snap)
@@ -306,5 +314,50 @@ func TestRunReportsState(t *testing.T) {
 	r.network(netcond.Snapshot{})
 	if !eventually(func() bool { k := a.kinds(); return k[len(k)-1] == "network:" }) {
 		t.Fatalf("no network event after the network went away: %v", a.kinds())
+	}
+}
+
+func TestSyncNow(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	startRun(t, a, w.addr, home)
+	if !eventually(func() bool { return len(a.eventsOf("synced")) > 0 }) {
+		t.Fatal("no initial sync")
+	}
+	time.Sleep(300 * time.Millisecond)
+	w.clearRequests()
+	a.c.SyncNow()
+	if !eventually(func() bool { return len(w.requests("GET /v1/index")) > 0 }) {
+		t.Fatal("no pass after SyncNow")
+	}
+}
+
+// "Sync Now" must not wait out the pause that follows a failed pass.
+func TestSyncNowDuringBackoff(t *testing.T) {
+	w := newWorld(t, false) // no marker: every pass fails
+	a := w.peer("A")
+	startRunWith(t, a, w.addr, home, func() { retryMin = time.Hour })
+	if !eventually(func() bool { return len(a.eventsOf("error")) > 0 }) {
+		t.Fatal("the first pass did not fail")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if r := w.requests("GET /v1/index"); len(r) != 1 {
+		t.Fatalf("%d passes while pausing for an hour, want 1", len(r))
+	}
+	a.c.SyncNow()
+	if !eventually(func() bool { return len(w.requests("GET /v1/index")) == 2 }) {
+		t.Fatalf("no retry after SyncNow: %v", w.requests("GET /v1/index"))
+	}
+}
+
+func TestSyncNowWithoutNetwork(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	startRun(t, a, w.addr, cafe)
+	time.Sleep(100 * time.Millisecond)
+	a.c.SyncNow()
+	time.Sleep(200 * time.Millisecond)
+	if n := w.conns.Load(); n != 0 {
+		t.Fatalf("%d connections after SyncNow on a network no rule allows", n)
 	}
 }
