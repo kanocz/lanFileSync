@@ -8,7 +8,7 @@ client that talks only to that server, and only while it is on a network you
 have named in its config. Nothing is discovered, relayed or exposed publicly.
 
 Status: the server and the client run on Linux and macOS from the terminal or
-under systemd. The macOS menu bar app and the Android app are not built yet.
+under systemd, and macOS has a menu bar app. The Android app is not built yet.
 
 ## How it works
 
@@ -125,8 +125,7 @@ install -D -m 644 dist/systemd/lansync-client.service ~/.config/systemd/user/lan
 systemctl --user enable --now lansync-client
 ```
 
-On macOS, until the menu bar app exists, run `lansync client -c <config>` in a
-terminal or from a LaunchAgent.
+On macOS use the menu bar app, described below.
 
 `lansync client -c <config> -once` runs a single pass and exits.
 
@@ -148,10 +147,9 @@ it is meant for a wired machine at home. The rule with only `addr` is for a
 machine that never leaves the LAN.
 
 `wifi` on Linux reads the name with `iw dev`, so the `iw` package must be
-installed. `wifi` on macOS does not match yet: macOS gives the network name
-only to an app bundle with the Location permission, which the menu bar app
-will provide. Use `vpn`, `subnet` or the unconditional rule on a Mac until
-then.
+installed. macOS gives the network name only to an app bundle with the
+Location permission. The menu bar app has it; `lansync client` started from
+a terminal on a Mac does not, and `wifi` rules never match there.
 
 To see what the client sees:
 
@@ -160,7 +158,58 @@ lansync client -c ~/.config/lansync/client.json -check
 ```
 
 It prints the Wi-Fi name, the interfaces with their addresses, and the server
-the rules select.
+the rules select. On a Mac the name is always empty in this output.
+
+## macOS menu bar app
+
+Build it on the Mac that will run it. Go and the Xcode command line tools
+are needed; there is no Xcode project.
+
+```sh
+macos/build.sh
+cp -R macos/build/lansync.app /Applications/
+open /Applications/lansync.app
+```
+
+The script signs the bundle with the first "Apple Development" certificate
+in the keychain, or the one named in `CODESIGN_IDENTITY`. With a
+certificate macOS remembers the permissions across rebuilds. Without one
+the signature is ad hoc and macOS asks again after each build.
+
+The app reads the same `~/.config/lansync/client.json`. If the file is
+missing, "Open Config" creates it from the example. Stop a
+`lansync client` running in a terminal for the same folders before starting
+the app: two clients on one folder share one state file.
+
+On first launch macOS asks for two permissions:
+
+- Location, which is how macOS guards the Wi-Fi name. lansync reads the
+  name and nothing else. Without it `wifi` rules do not match and the menu
+  says so; `vpn`, `subnet` and unconditional rules still work.
+- Notifications, used for conflicts.
+
+The icon shows one of five states:
+
+| Icon | Meaning |
+|---|---|
+| check mark | every folder is in sync |
+| two arrows | a pass is running |
+| warning triangle | a pass failed or skipped files; the menu names them |
+| crossed-out Wi-Fi | no network rule matches; nothing is contacted |
+| octagon with a cross | the sync process is not running; see the log |
+
+The menu lists each folder with the time of its last pass, the conflict
+copies (a click shows the file in Finder), and these actions:
+
+- "Sync Now" runs a pass at once. Outside an allowed network it does nothing.
+- "Reload Config" restarts the sync process. The config is read once at
+  start, so use it after every edit.
+- "Open Log" opens `~/Library/Logs/lansync.log`. The file is emptied at
+  launch once it exceeds 1 MiB.
+- "Launch at Login" needs the app to be in `/Applications`.
+
+If the config is broken the sync process exits, and the app starts it again
+after 5 seconds, then 10, up to 60. "Reload Config" starts it immediately.
 
 ## KeePassXC settings
 
@@ -197,7 +246,8 @@ the copy. The copy and its deletion sync like any other file, so this can be
 done on any device. KeePassDX has the same function under "Merge from …".
 
 On Linux a conflict also raises a desktop notification when `notify-send` is
-installed. It is always written to the log.
+installed. The macOS app posts a system notification and lists the copy in
+its menu. It is always written to the log.
 
 ## Moving from Syncthing
 
@@ -243,6 +293,12 @@ symlinks, empty directories, permissions.
 
 ```sh
 go test -race ./...
+```
+
+The menu bar app has its own tests:
+
+```sh
+swift test --package-path macos
 ```
 
 The Linux file watcher and network events cannot run on macOS. To test them,
