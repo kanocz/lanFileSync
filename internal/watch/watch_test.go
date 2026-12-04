@@ -134,3 +134,26 @@ func TestMissingRoot(t *testing.T) {
 		t.Fatal("watching a missing folder succeeded")
 	}
 }
+
+func TestSymlinkRoot(t *testing.T) {
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch, err := Watch(ctx, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	drain(ch)
+	os.WriteFile(filepath.Join(real, "new.txt"), []byte("x"), 0o644)
+	if !got(ch, 2*time.Second) {
+		t.Fatal("no event for a folder watched through a symlink")
+	}
+}

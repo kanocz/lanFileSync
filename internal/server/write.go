@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/kanocz/lanFileSync/internal/proto"
@@ -78,6 +79,11 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request) {
 	defer os.Remove(tmp.Name()) // a no-op once the file has been moved into place
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(tmp, h), r.Body)
+	if err == nil {
+		// On disk before the rename, or a power cut could leave an empty
+		// file under the real name, to be served as the newest version.
+		err = tmp.Sync()
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -112,11 +118,16 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request) {
 		expect = &cur
 	}
 	if err := tree.Replace(f.root, rel, tmp.Name(), mtime, expect); err != nil {
-		if errors.Is(err, tree.ErrChanged) {
+		switch {
+		case errors.Is(err, tree.ErrChanged):
 			stale(w, tree.Entry{}, false)
-			return
+		case errors.Is(err, tree.ErrDirInWay), errors.Is(err, syscall.ENOTDIR):
+			// A directory where the file should go, or a file where one
+			// of its parent directories should be. Retrying will not help.
+			http.Error(w, err.Error(), http.StatusConflict)
+		default:
+			s.fail(w, r, err)
 		}
-		s.fail(w, r, err)
 		return
 	}
 	// Stat instead of trusting mtime: the filesystem may round it.

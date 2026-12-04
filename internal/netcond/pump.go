@@ -2,7 +2,9 @@ package netcond
 
 import (
 	"context"
+	"log/slog"
 	"os"
+	"time"
 )
 
 // pump turns every message read from a kernel notification socket into
@@ -16,12 +18,24 @@ func pump(ctx context.Context, f *os.File) <-chan struct{} {
 	go func() {
 		buf := make([]byte, 1<<16)
 		for {
-			if _, err := f.Read(buf); err != nil {
+			_, err := f.Read(buf)
+			if ctx.Err() != nil {
 				return
 			}
+			// A read error is not the end: netlink reports a full receive
+			// buffer that way and then carries on. Messages were lost, so
+			// the network may have changed; say so and keep listening.
 			select {
 			case out <- struct{}{}:
 			default:
+			}
+			if err != nil {
+				slog.Warn("network event socket", "err", err)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
 			}
 		}
 	}()

@@ -85,16 +85,25 @@ func (c *Client) Run(ctx context.Context, d RunDeps) error {
 				wg.Wait()
 				return ctx.Err()
 			case <-d.NetEvents:
+				// First stop talking, then let the network settle. A
+				// tunnel that just went down leaves its address routed
+				// through whatever network is underneath.
+				if addr != "" && netcond.Pick(c.cfg.Servers, d.Probe()) != addr {
+					drop()
+					c.hc.CloseIdleConnections()
+					changed = true
+				}
 				sleep(ctx, netSettle)
 				select {
 				case <-d.NetEvents: // collapse the burst
 				default:
 				}
-				changed = !reflect.DeepEqual(d.Probe(), snap)
+				changed = changed || !reflect.DeepEqual(d.Probe(), snap)
 			}
 		}
 		drop()
 		wg.Wait()
+		c.hc.CloseIdleConnections()
 	}
 }
 

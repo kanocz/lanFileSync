@@ -103,9 +103,26 @@ func drain(resp *http.Response) {
 	resp.Body.Close()
 }
 
+// statusError is an HTTP answer other than the one hoped for.
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e *statusError) Error() string { return e.msg }
+
 func statusErr(what string, resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	return fmt.Errorf("%s: %s: %s", what, resp.Status, strings.TrimSpace(string(b)))
+	return &statusError{resp.StatusCode, fmt.Sprintf("%s: %s: %s", what, resp.Status, strings.TrimSpace(string(b)))}
+}
+
+// fatal reports whether err ends the whole pass. A broken connection or
+// a failing server would fail every remaining file the same way; any
+// other error concerns one file, and the rest of the folder goes on.
+func fatal(ctx context.Context, err error) bool {
+	var ue *url.Error
+	var se *statusError
+	return ctx.Err() != nil || errors.As(err, &ue) || (errors.As(err, &se) && se.code >= 500)
 }
 
 func (c *Client) getJSON(ctx context.Context, u string, v any) error {
@@ -197,13 +214,15 @@ func (p *pass) run() (uint64, error) {
 	// ponytail: names differing only in case are treated as a collision on
 	// every platform, and only by ASCII/Unicode lower-casing; no NFC/NFD
 	// folding. Detect the filesystem's real rules if this ever bites.
+	type step struct {
+		rel    string
+		action Action
+	}
+	var deletes, rest []step
 	seen := map[string]string{}
 	for _, rel := range paths {
-		if err := p.ctx.Err(); err != nil {
-			return 0, err
-		}
 		if !tree.SafeRel(rel) {
-			p.fail(rel, errors.New("server sent an unusable path"))
+			p.fail(rel, errors.New("this name cannot be synced"))
 			continue
 		}
 		if first, dup := seen[strings.ToLower(rel)]; dup {
@@ -211,29 +230,48 @@ func (p *pass) run() (uint64, error) {
 			continue
 		}
 		seen[strings.ToLower(rel)] = rel
+		st := step{rel, Decide(local[rel].Hash, p.st.Base[rel], ir.Files[rel].Hash)}
+		if st.action == DeleteLocal || st.action == DeleteRemote {
+			deletes = append(deletes, st)
+		} else {
+			rest = append(rest, st)
+		}
+	}
 
+	// Deletions go first: when a directory was replaced by a file of the
+	// same name, or the other way round, the old side must be gone before
+	// the new one can arrive.
+	for _, st := range append(deletes, rest...) {
+		if err := p.ctx.Err(); err != nil {
+			return 0, err
+		}
+		rel := st.rel
 		le, lok := local[rel]
-		s := ir.Files[rel].Hash
+		server := ir.Files[rel].Hash
 		var expect *tree.Entry
 		if lok {
 			expect = &le
 		}
-		switch Decide(le.Hash, p.st.Base[rel], s) {
+		var err error
+		switch st.action {
 		case SetBase:
 			p.setBase(rel, le.Hash)
 		case Upload:
-			err = p.upload(rel, le, s)
+			err = p.upload(rel, le, server)
 		case Download:
-			err = p.download(rel, expect, s)
+			err = p.download(rel, expect, server)
 		case DeleteLocal:
 			err = p.deleteLocal(rel, le)
 		case DeleteRemote:
-			err = p.deleteRemote(rel, s)
+			err = p.deleteRemote(rel, server)
 		case Conflict:
-			err = p.conflict(rel, le, s)
+			err = p.conflict(rel, le, server)
 		}
 		if err != nil {
-			return 0, fmt.Errorf("%s: %w", rel, err)
+			if fatal(p.ctx, err) {
+				return 0, fmt.Errorf("%s: %w", rel, err)
+			}
+			p.fail(rel, err)
 		}
 	}
 	return ir.Seq, nil
@@ -307,43 +345,67 @@ func (p *pass) upload(rel string, le tree.Entry, server string) error {
 	return nil
 }
 
-// download fetches the server's version want and puts it in place of
-// the local file described by expect (nil for none).
-func (p *pass) download(rel string, expect *tree.Entry, want string) error {
+// fetch downloads the server's version want into a temp file. ok is
+// false when the server no longer has that version; the next round
+// starts from a fresh index. The caller removes tmp.
+func (p *pass) fetch(rel, want string) (tmp string, mtime int64, ok bool, err error) {
 	resp, err := p.c.do(p.ctx, "GET", fileURL(p.addr, p.f.Name, rel), nil, nil, 0)
 	if err != nil {
-		return err
+		return "", 0, false, err
 	}
 	defer drain(resp)
 	if resp.StatusCode == http.StatusNotFound {
 		p.again = true
-		return nil
+		return "", 0, false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return statusErr("GET", resp)
+		return "", 0, false, statusErr("GET", resp)
 	}
-	mtime, err := strconv.ParseInt(resp.Header.Get(proto.HeaderMtime), 10, 64)
+	mtime, err = strconv.ParseInt(resp.Header.Get(proto.HeaderMtime), 10, 64)
 	if err != nil {
-		return fmt.Errorf("bad %s header", proto.HeaderMtime)
+		return "", 0, false, fmt.Errorf("bad %s header", proto.HeaderMtime)
 	}
-	tmp, err := tree.TempFile(p.f.Path)
+	f, err := tree.TempFile(p.f.Path)
 	if err != nil {
-		return err
+		return "", 0, false, err
 	}
-	defer os.Remove(tmp.Name()) // a no-op once the file has been moved into place
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(tmp, h), resp.Body)
-	if cerr := tmp.Close(); err == nil {
+	_, err = io.Copy(io.MultiWriter(f, h), resp.Body)
+	if err == nil {
+		// On disk before the rename. Otherwise a power cut could leave an
+		// empty file under the real name, and the next pass would upload
+		// it as an edit.
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return err
+		os.Remove(f.Name())
+		if p.ctx.Err() == nil {
+			// The transfer broke off. That is the connection's fault, not
+			// this file's, so it ends the pass like any network error.
+			err = &url.Error{Op: "GET", URL: rel, Err: err}
+		}
+		return "", 0, false, err
 	}
 	if hex.EncodeToString(h.Sum(nil)) != want {
+		os.Remove(f.Name())
 		p.again = true // the server's file changed after the index was read
-		return nil
+		return "", 0, false, nil
 	}
-	if err := tree.Replace(p.f.Path, rel, tmp.Name(), mtime, expect); err != nil {
+	return f.Name(), mtime, true, nil
+}
+
+// download fetches the server's version want and puts it in place of
+// the local file described by expect (nil for none).
+func (p *pass) download(rel string, expect *tree.Entry, want string) error {
+	tmp, mtime, ok, err := p.fetch(rel, want)
+	if !ok {
+		return err
+	}
+	defer os.Remove(tmp) // a no-op once the file has been moved into place
+	if err := tree.Replace(p.f.Path, rel, tmp, mtime, expect); err != nil {
 		if moved(err) {
 			p.again = true // the local file was saved while we were downloading
 			return nil
@@ -392,17 +454,36 @@ func (p *pass) deleteRemote(rel, server string) error {
 // conflict keeps the local file under a conflict name and takes the
 // server's version under the original one. The copy is uploaded as a
 // new file by the next round.
+//
+// The server's version is fetched first and the local file is replaced
+// in one rename, so the original name never stops existing and a failed
+// download leaves the folder as it was.
 func (p *pass) conflict(rel string, le tree.Entry, server string) error {
+	tmp, mtime, ok, err := p.fetch(rel, server)
+	if !ok {
+		return err
+	}
+	defer os.Remove(tmp)
 	p.again = true
 	name := ConflictName(rel, p.c.cfg.Device, time.Now())
-	if err := tree.Rename(p.f.Path, rel, name, &le); err != nil {
+	if err := tree.Keep(p.f.Path, rel, name, &le); err != nil {
+		if moved(err) {
+			return nil
+		}
+		return err
+	}
+	if err := tree.Replace(p.f.Path, rel, tmp, mtime, &le); err != nil {
+		// The local file was saved again in between. Drop the copy of the
+		// version it no longer is; the next round starts over.
+		os.Remove(filepath.Join(p.f.Path, filepath.FromSlash(name)))
 		if moved(err) {
 			return nil
 		}
 		return err
 	}
 	delete(p.st.Cache, rel)
+	p.st.Base[rel] = server
 	p.c.log.Warn("conflict: local version kept as a copy", "folder", p.f.Name, "path", rel, "copy", name)
 	p.c.notify(Event{Kind: "conflict", Folder: p.f.Name, Path: name})
-	return p.download(rel, nil, server)
+	return nil
 }

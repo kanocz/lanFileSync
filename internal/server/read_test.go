@@ -322,3 +322,26 @@ func TestMarkerRemovedLater(t *testing.T) {
 		t.Fatalf("index after the marker went away: %d", resp.StatusCode)
 	}
 }
+
+func TestSymlinkedRoot(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(link)
+	if err := Init(cfg); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(real, "a.txt"), []byte("hello"), 0o644)
+	srv, err := New(cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	e := &env{t: t, root: link, cfg: cfg, srv: srv, url: ts.URL}
+	if files := e.index().Files; files["a.txt"].Hash != helloHash {
+		t.Fatalf("a folder reached through a symlink was indexed as %v", files)
+	}
+}

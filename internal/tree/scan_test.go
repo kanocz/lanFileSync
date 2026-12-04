@@ -94,6 +94,11 @@ func TestScan(t *testing.T) {
 func TestScanUsesCache(t *testing.T) {
 	root := t.TempDir()
 	p := put(t, root, "a.txt", "hello")
+	// Old enough that a second write inside the same timestamp is ruled out.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
 	idx, err := Scan(root, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -156,5 +161,57 @@ func TestScanUnreadableDir(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(d, 0o755) })
 	if _, err := Scan(root, nil); err == nil {
 		t.Fatal("unreadable directory was skipped; its files would look deleted")
+	}
+}
+
+// A second save of the same size inside one timestamp tick (one second on
+// HFS+, two on FAT) leaves size and mtime as they were.
+func TestScanRehashesFreshFiles(t *testing.T) {
+	root := t.TempDir()
+	p := put(t, root, "a.txt", "edit-1")
+	first, err := Scan(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mt := time.Unix(0, first["a.txt"].Mtime)
+	put(t, root, "a.txt", "edit-2")
+	if err := os.Chtimes(p, mt, mt); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Scan(root, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second["a.txt"].Hash == first["a.txt"].Hash {
+		t.Fatal("a same-size edit within the same timestamp was served from the cache")
+	}
+}
+
+func TestScanSymlinkRoot(t *testing.T) {
+	real := t.TempDir()
+	put(t, real, "a.txt", "hello")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := Scan(link, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := idx["a.txt"]; !ok || len(idx) != 1 {
+		t.Fatalf("a folder reached through a symlink scanned as %v", idx)
+	}
+}
+
+func TestScanRootNotDirectory(t *testing.T) {
+	root := t.TempDir()
+	p := put(t, root, "file", "x")
+	if _, err := Scan(p, nil); err == nil {
+		t.Fatal("a file scanned as an empty folder")
+	}
+	dangling := filepath.Join(root, "dangling")
+	os.Symlink(filepath.Join(root, "nowhere"), dangling)
+	if _, err := Scan(dangling, nil); err == nil {
+		t.Fatal("a dangling symlink scanned as an empty folder")
 	}
 }

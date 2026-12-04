@@ -25,6 +25,10 @@ func TempFile(root string) (*os.File, error) {
 	return os.CreateTemp(dir, "*")
 }
 
+// ErrDirInWay reports a directory with content where a file should go.
+// Retrying does not help; someone has to decide what happens to it.
+var ErrDirInWay = errors.New("a directory with files is in the way")
+
 func abs(root, rel string) string {
 	return filepath.Join(root, filepath.FromSlash(rel))
 }
@@ -41,6 +45,13 @@ func check(p string, expect *Entry) error {
 		return nil
 	case err != nil:
 		return err
+	case expect == nil && fi.IsDir():
+		// Deleting every file of a directory leaves it behind, empty. Only
+		// an empty directory can be removed this way.
+		if os.Remove(p) == nil {
+			return nil
+		}
+		return fmt.Errorf("%s: %w", p, ErrDirInWay)
 	case expect == nil:
 		return fmt.Errorf("%s appeared: %w", p, ErrChanged)
 	case !expect.Matches(fi):
@@ -147,11 +158,20 @@ func Remove(root, rel string, expect *Entry) error {
 		return err
 	}
 	prune(root, rel)
+	// Directories emptied by the removal go too, so that a file may later
+	// take the name of one. Remove fails on the first one that has content.
+	top := filepath.Clean(root)
+	for dir := filepath.Dir(target); len(dir) > len(top); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil {
+			break
+		}
+	}
 	return nil
 }
 
-// Rename moves root/from to root/to. It refuses to overwrite.
-func Rename(root, from, to string, expect *Entry) error {
+// Keep gives the content of root/from a second name, root/to, and
+// leaves root/from where it is. It refuses to overwrite.
+func Keep(root, from, to string, expect *Entry) error {
 	src, dst := abs(root, from), abs(root, to)
 	if err := check(src, expect); err != nil {
 		return err
@@ -162,5 +182,8 @@ func Rename(root, from, to string, expect *Entry) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	return os.Rename(src, dst)
+	if os.Link(src, dst) != nil { // no hard links here
+		return copyFile(src, dst)
+	}
+	return nil
 }

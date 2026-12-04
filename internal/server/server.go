@@ -141,8 +141,11 @@ func (f *folder) refresh() error {
 	if err != nil {
 		return err
 	}
-	if !maps.Equal(idx, f.idx) {
-		f.idx = idx
+	// Whether a hash is still "racy" is bookkeeping, not a change clients
+	// need to hear about.
+	changed := !maps.EqualFunc(idx, f.idx, tree.Entry.Same)
+	f.idx = idx
+	if changed {
 		f.bump()
 	}
 	return nil
@@ -154,7 +157,7 @@ func (f *folder) head(rel string) (e tree.Entry, ok bool, err error) {
 	p := filepath.Join(f.root, filepath.FromSlash(rel))
 	fi, err := os.Lstat(p)
 	if err == nil && fi.Mode().IsRegular() {
-		if c, hit := f.idx[rel]; hit && c.Matches(fi) {
+		if c, hit := f.idx[rel]; hit && c.Cached(fi) {
 			return c, true, nil
 		}
 		e, err = tree.HashFile(p)

@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Entry describes one file. Size and Mtime double as the hash cache key
@@ -19,7 +21,17 @@ type Entry struct {
 	Hash  string `json:"hash"` // sha256, lowercase hex
 	Size  int64  `json:"size"`
 	Mtime int64  `json:"mtime"` // unix nanoseconds
+
+	// Racy marks a hash taken while the file's mtime was still recent.
+	// A second write of the same size inside the same timestamp tick
+	// (one second on HFS+, two on FAT) would leave size and mtime as
+	// they are, so such an entry is hashed again instead of trusted.
+	Racy bool `json:"racy,omitempty"`
 }
+
+// racyWindow is how old an mtime must be before size and mtime are
+// taken as proof that the content is the one that was hashed.
+const racyWindow = 2 * time.Second
 
 // Index maps a slash-separated path relative to the folder root to its file.
 type Index map[string]Entry
@@ -65,6 +77,15 @@ func EntryOf(fi fs.FileInfo) Entry {
 	return Entry{Size: fi.Size(), Mtime: fi.ModTime().UnixNano()}
 }
 
+// Cached reports whether e's hash can be reused for the file fi describes.
+func (e Entry) Cached(fi fs.FileInfo) bool { return !e.Racy && e.Matches(fi) }
+
+// Same reports whether two entries describe the same content, leaving
+// aside how the hash was obtained.
+func (e Entry) Same(o Entry) bool {
+	return e.Hash == o.Hash && e.Size == o.Size && e.Mtime == o.Mtime
+}
+
 // Matches reports whether fi still describes the file e was built from.
 func (e Entry) Matches(fi fs.FileInfo) bool {
 	return fi.Mode().IsRegular() && e.Size == fi.Size() && e.Mtime == fi.ModTime().UnixNano()
@@ -92,6 +113,7 @@ func HashFile(p string) (Entry, error) {
 		return Entry{}, ErrChanged
 	}
 	e.Hash = hex.EncodeToString(h.Sum(nil))
+	e.Racy = time.Since(before.ModTime()).Abs() < racyWindow
 	return e, nil
 }
 
@@ -101,8 +123,19 @@ func HashFile(p string) (Entry, error) {
 // Any read failure aborts the scan. Skipping an unreadable file would
 // make it look deleted, and the deletion would then be synced.
 func Scan(root string, cache Index) (Index, error) {
+	// WalkDir does not follow a symlink given as the root: it would visit
+	// the link itself and report an empty folder without any error.
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := os.Stat(root); err != nil {
+		return nil, err
+	} else if !fi.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", root)
+	}
 	idx := Index{}
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p != root && errors.Is(err, fs.ErrNotExist) {
 				return nil // vanished during the walk
@@ -133,7 +166,7 @@ func Scan(root string, cache Index) (Index, error) {
 		if err != nil {
 			return err
 		}
-		if c, ok := cache[rel]; ok && c.Matches(fi) {
+		if c, ok := cache[rel]; ok && c.Cached(fi) {
 			idx[rel] = c
 			return nil
 		}

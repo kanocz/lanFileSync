@@ -345,3 +345,36 @@ func TestWaitBadRequest(t *testing.T) {
 		t.Fatalf("bad seq: %d", resp.StatusCode)
 	}
 }
+
+// A local save of the same size inside one timestamp tick must not be
+// mistaken for the version the client based its upload on.
+func TestPutAfterSameTickEdit(t *testing.T) {
+	e := newEnv(t, true)
+	p := e.put("a.txt", "hello")
+	e.index()
+	fi, _ := os.Stat(p)
+	e.put("a.txt", "world")
+	os.Chtimes(p, fi.ModTime(), fi.ModTime())
+	if resp, _ := e.upload("a.txt", "mine!", ifMatch(helloHash)); resp.StatusCode != 412 {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if e.read("a.txt") != "world" {
+		t.Fatal("a local edit on the server was overwritten")
+	}
+}
+
+func TestPutOverDirectory(t *testing.T) {
+	e := newEnv(t, true)
+	os.MkdirAll(filepath.Join(e.root, "empty"), 0o755)
+	if resp, body := e.upload("empty", "now a file", ifNew); resp.StatusCode != 200 {
+		t.Fatalf("over an empty directory: %d %s", resp.StatusCode, body)
+	}
+	e.put("full/x.txt", "x")
+	if resp, _ := e.upload("full", "now a file", ifNew); resp.StatusCode != 409 {
+		t.Fatalf("over a directory with files: status = %d, want 409", resp.StatusCode)
+	}
+	e.put("plain", "a file")
+	if resp, _ := e.upload("plain/below.txt", "x", ifNew); resp.StatusCode != 409 {
+		t.Fatalf("below a regular file: status = %d, want 409", resp.StatusCode)
+	}
+}

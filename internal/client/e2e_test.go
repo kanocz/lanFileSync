@@ -617,3 +617,136 @@ func TestWait(t *testing.T) {
 		t.Fatalf("Wait = %d, %v (was %d)", got, err, seq)
 	}
 }
+
+func TestSymlinkedClientFolder(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	real := a.root
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	a.root, a.folder.Path = link, link
+	a.c.cfg.Folders[0].Path = link
+
+	write(t, w.root, "db.kdbx", "on the server")
+	a.sync()
+	wantContent(t, real, "db.kdbx", "on the server")
+	w.clearRequests()
+	a.sync()
+	if r := w.requests("DELETE"); len(r) != 0 {
+		t.Fatalf("a symlinked folder was synced as deletions: %v", r)
+	}
+	wantContent(t, w.root, "db.kdbx", "on the server")
+}
+
+func TestConflictKeepsMainName(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "db.kdbx", "base")
+	a.sync()
+	b.sync()
+	write(t, a.root, "db.kdbx", "from A")
+	write(t, b.root, "db.kdbx", "from B")
+	a.sync()
+
+	// While B fetches A's version its own file must still be there:
+	// KeePassXC treats a vanished database file as an unsaved change.
+	seen := ""
+	w.hook(func(r *http.Request) bool { return r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/file/") },
+		func() { seen = content(b.root, "db.kdbx") })
+	b.sync()
+	if seen != "from B" {
+		t.Errorf("during the conflict download the main file was %q", seen)
+	}
+	wantContent(t, b.root, "db.kdbx", "from A")
+	if cb := conflicts(t, b.root); len(cb) != 1 {
+		t.Errorf("conflict copies at B: %v", cb)
+	}
+}
+
+func TestConflictDownloadFails(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "db.kdbx", "base")
+	a.sync()
+	b.sync()
+	write(t, a.root, "db.kdbx", "from A")
+	write(t, b.root, "db.kdbx", "from B")
+	a.sync()
+
+	// The connection dies while B fetches A's version.
+	real := w.handler
+	w.mu.Lock()
+	w.handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/file/") {
+			panic(http.ErrAbortHandler)
+		}
+		real.ServeHTTP(rw, r)
+	})
+	w.mu.Unlock()
+	if err := b.trySync(); err == nil {
+		t.Fatal("sync succeeded although the download was cut off")
+	}
+	wantContent(t, b.root, "db.kdbx", "from B")
+	if cb := conflicts(t, b.root); len(cb) != 0 {
+		t.Errorf("a failed conflict download left copies behind: %v", cb)
+	}
+
+	w.mu.Lock()
+	w.handler = real
+	w.mu.Unlock()
+	b.sync()
+	wantContent(t, b.root, "db.kdbx", "from A")
+	if cb := conflicts(t, b.root); len(cb) != 1 {
+		t.Errorf("conflict copies at B after the retry: %v", cb)
+	}
+}
+
+func TestDirReplacedByFile(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "notes/a.txt", "inside")
+	a.sync()
+	b.sync()
+
+	os.RemoveAll(filepath.Join(a.root, "notes"))
+	write(t, a.root, "notes", "now a file")
+	a.sync()
+	wantContent(t, w.root, "notes", "now a file")
+	b.sync()
+	wantContent(t, b.root, "notes", "now a file")
+
+	// And back again.
+	os.Remove(filepath.Join(b.root, "notes"))
+	write(t, b.root, "notes/a.txt", "a directory again")
+	b.sync()
+	a.sync()
+	wantContent(t, a.root, "notes/a.txt", "a directory again")
+}
+
+func TestBlockedPathDoesNotStopOthers(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	write(t, w.root, "notes/a.txt", "on the server")
+	write(t, a.root, "notes", "a file where the server has a directory")
+	write(t, a.root, "zzz.txt", "unrelated")
+	a.sync()
+	wantContent(t, w.root, "zzz.txt", "unrelated")
+	wantContent(t, w.root, "notes/a.txt", "on the server")
+	wantContent(t, a.root, "notes", "a file where the server has a directory")
+	if len(a.eventsOf("error")) == 0 {
+		t.Error("the path that could not be synced was not reported")
+	}
+
+	// The mirror image: the server has the file, the client the directory.
+	w2 := newWorld(t, true)
+	c := w2.peer("C")
+	write(t, w2.root, "notes", "a file where the client has a directory")
+	write(t, c.root, "notes/a.txt", "on the client")
+	write(t, c.root, "zzz.txt", "unrelated")
+	c.sync()
+	wantContent(t, w2.root, "zzz.txt", "unrelated")
+	wantContent(t, c.root, "notes/a.txt", "on the client")
+	wantContent(t, w2.root, "notes", "a file where the client has a directory")
+}

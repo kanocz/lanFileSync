@@ -35,7 +35,9 @@ GOOS=linux GOARCH=amd64 go build ./cmd/lansync      # Linux binary, built anywhe
 
 ## Server
 
-Generate the shared key once. Every device gets the same key.
+Generate the shared key once. Every device gets the same key. The config
+files hold it in clear text, so keep them readable by their owner only
+(`chmod 600`).
 
 ```sh
 lansync keygen
@@ -65,7 +67,8 @@ Mark the folders, once per folder:
 lansync server -c /etc/lansync/server.json -init
 ```
 
-This writes `.lansync/id` into each folder. The server refuses to serve a
+Run it as the user the service will run as: `.lansync/` is created with mode
+700. It writes `.lansync/id` into each folder. The server refuses to serve a
 folder without it. If the disk is not mounted, the marker is missing and
 clients change nothing, instead of reading the empty directory as "every file
 was deleted". The folder itself must exist before `-init`.
@@ -210,10 +213,18 @@ symlinks, empty directories, permissions.
 
 - Files are sent whole. An interrupted transfer starts over.
 - Two names that differ only by case (`A.txt`, `a.txt`) cannot both exist on
-  macOS or Android. The second one is skipped with a warning.
-- A file edited in place by an application that does not rename, at the exact
-  moment lansync replaces it, ends up in `.lansync/versions/` rather than
-  under its name. KeePassXC's default save is not affected.
+  macOS or Android, so every client skips the second one with a warning,
+  Linux clients included.
+- Between the last check of a local file and the rename that replaces it
+  there is a window of microseconds. A save landing exactly there, from
+  KeePassXC or anything else, ends up in `.lansync/versions/` instead of
+  under the file's name.
+- Symlinks inside a folder are not followed. Replacing a synced directory
+  with a symlink to it reads as "its files were deleted", and that deletion
+  is synced. The folder path itself may be a symlink.
+- A directory that still has files blocks a file of the same name arriving
+  from the other side, and the reverse. The path is reported and skipped;
+  the rest of the folder syncs.
 - Deleting the conflict copy is manual.
 
 ## Tests

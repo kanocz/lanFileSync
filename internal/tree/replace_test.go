@@ -214,38 +214,91 @@ func TestRemoveStale(t *testing.T) {
 	}
 }
 
-func TestRename(t *testing.T) {
+func TestKeep(t *testing.T) {
 	root := t.TempDir()
 	p := put(t, root, "a.txt", "mine")
-	if err := Rename(root, "a.txt", "a.conflict.txt", stat(t, p)); err != nil {
+	if err := Keep(root, "a.txt", "sub/a.conflict.txt", stat(t, p)); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, filepath.Join(root, "a.conflict.txt")); got != "mine" {
-		t.Fatalf("content = %q", got)
+	if got := read(t, filepath.Join(root, "sub", "a.conflict.txt")); got != "mine" {
+		t.Fatalf("copy = %q", got)
 	}
-	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("source still there")
+	if got := read(t, p); got != "mine" {
+		t.Fatalf("the original must stay in place, got %q", got)
 	}
 }
 
-func TestRenameTargetExists(t *testing.T) {
+func TestKeepTargetExists(t *testing.T) {
 	root := t.TempDir()
 	p := put(t, root, "a.txt", "mine")
 	q := put(t, root, "b.txt", "other")
-	if err := Rename(root, "a.txt", "b.txt", stat(t, p)); err == nil {
-		t.Fatal("rename over an existing file succeeded")
+	if err := Keep(root, "a.txt", "b.txt", stat(t, p)); err == nil {
+		t.Fatal("Keep over an existing file succeeded")
 	}
 	if read(t, p) != "mine" || read(t, q) != "other" {
 		t.Fatal("files changed")
 	}
 }
 
-func TestRenameStale(t *testing.T) {
+func TestKeepStale(t *testing.T) {
 	root := t.TempDir()
 	p := put(t, root, "a.txt", "mine")
 	stale := stat(t, p)
 	stale.Mtime++
-	if err := Rename(root, "a.txt", "c.txt", stale); !errors.Is(err, ErrChanged) {
+	if err := Keep(root, "a.txt", "c.txt", stale); !errors.Is(err, ErrChanged) {
 		t.Fatalf("err = %v, want ErrChanged", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "c.txt")); err == nil {
+		t.Fatal("copy made from a file that had changed")
+	}
+}
+
+// Deleting every file of a directory leaves the empty directory behind.
+// A file of the same name must still be able to arrive.
+func TestReplaceOverEmptyDir(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "notes"), 0o755)
+	if err := Replace(root, "notes", tmpWith(t, root, "now a file"), mtime, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(root, "notes")); got != "now a file" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestReplaceOverNonEmptyDir(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "notes/keep.txt", "x")
+	err := Replace(root, "notes", tmpWith(t, root, "now a file"), mtime, nil)
+	if !errors.Is(err, ErrDirInWay) {
+		t.Fatalf("err = %v, want ErrDirInWay", err)
+	}
+	if errors.Is(err, ErrChanged) {
+		t.Fatal("a directory in the way must not look like a retryable change")
+	}
+	if read(t, filepath.Join(root, "notes", "keep.txt")) != "x" {
+		t.Fatal("directory content touched")
+	}
+}
+
+func TestRemoveCleansEmptyParents(t *testing.T) {
+	root := t.TempDir()
+	p := put(t, root, "a/b/c.txt", "x")
+	put(t, root, "a/other.txt", "y")
+	if err := Remove(root, "a/b/c.txt", stat(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "a", "b")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("emptied directory a/b left behind")
+	}
+	if _, err := os.Stat(filepath.Join(root, "a", "other.txt")); err != nil {
+		t.Error("directory a, which still has a file, was removed")
+	}
+	q := filepath.Join(root, "a", "other.txt")
+	if err := Remove(root, "a/other.txt", stat(t, q)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatal("the folder root itself was removed")
 	}
 }

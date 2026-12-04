@@ -15,6 +15,12 @@ import (
 // inotify is not recursive: there is one watch per directory, and new
 // directories are added as they appear.
 func Watch(ctx context.Context, root string) (<-chan struct{}, error) {
+	// WalkDir would visit a symlinked root as a single non-directory and
+	// add no watch at all.
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err

@@ -134,3 +134,20 @@ func TestDeterministic(t *testing.T) {
 		t.Fatal("same key gave different public keys")
 	}
 }
+
+// A client that brings a certificate, but not the one derived from the
+// shared key, must be turned away by the server.
+func TestForeignCertificate(t *testing.T) {
+	addr, hs := echoServer(t, key1)
+	foreign := clientConfig(t, key2)
+	cc := &tls.Config{
+		InsecureSkipVerify: true, // this client accepts any server
+		Certificates:       foreign.Certificates,
+	}
+	if roundTrip(addr, cc) {
+		t.Fatal("client with a foreign certificate got data through")
+	}
+	if err := <-hs; err == nil {
+		t.Fatal("server accepted a certificate not derived from the shared key")
+	}
+}

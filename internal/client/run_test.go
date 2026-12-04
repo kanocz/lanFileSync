@@ -116,8 +116,14 @@ func TestLocalEvent(t *testing.T) {
 	if !eventually(has(w.root, "a.txt", "hello")) {
 		t.Fatal("no initial sync")
 	}
+	// After its own upload the client makes one more pass, then goes idle.
+	time.Sleep(300 * time.Millisecond)
+	w.clearRequests()
 	write(t, a.root, "b.txt", "later")
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
+	if r := w.requests("GET /v1/index"); len(r) != 0 {
+		t.Fatalf("an idle client kept running passes: %v", r)
+	}
 	if content(w.root, "b.txt") != "<absent>" {
 		t.Fatal("file synced without a watcher signal; the test proves nothing")
 	}
@@ -238,5 +244,29 @@ func TestRunStopsWithMissingFolder(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if _, err := os.Stat(filepath.Join(a.root, ".lansync")); err == nil {
 		t.Fatal("Run created state inside a folder that does not exist")
+	}
+}
+
+// Leaving the allowed network must stop traffic at once, not after the
+// pause that lets the new network settle.
+func TestNetworkGoneWithinSettle(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	write(t, a.root, "a.txt", "hello")
+	r := startRun(t, a, w.addr, home)
+	netSettle = time.Second // restored by startRun's cleanup
+	if !eventually(has(w.root, "a.txt", "hello")) {
+		t.Fatal("no initial sync")
+	}
+	time.Sleep(200 * time.Millisecond)
+	w.clearRequests()
+
+	r.network(cafe)
+	time.Sleep(50 * time.Millisecond)
+	write(t, a.root, "b.txt", "written away from home")
+	r.fs <- struct{}{}
+	time.Sleep(500 * time.Millisecond)
+	if reqs := w.requests(""); len(reqs) != 0 {
+		t.Fatalf("requests sent after leaving the allowed network: %v", reqs)
 	}
 }
