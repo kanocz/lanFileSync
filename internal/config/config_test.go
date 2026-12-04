@@ -1,0 +1,115 @@
+package config
+
+import (
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+var goodKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+func write(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoadExpandsHome(t *testing.T) {
+	t.Setenv("HOME", "/home/u")
+	c, err := Load(write(t, `{"folders":[{"name":"kp","path":"~/Sync/kp"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Folders[0].Path; got != "/home/u/Sync/kp" {
+		t.Fatalf("path = %q", got)
+	}
+}
+
+func TestLoadUnknownField(t *testing.T) {
+	if _, err := Load(write(t, `{"lisen":["192.168.1.10:7443"]}`)); err == nil {
+		t.Fatal("unknown field accepted")
+	}
+}
+
+func server() *Config {
+	return &Config{
+		Device:  "srv",
+		Key:     goodKey,
+		Listen:  []string{"192.168.1.10:7443"},
+		Folders: []Folder{{Name: "kp", Path: "/srv/kp"}},
+	}
+}
+
+func TestValidateServer(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*Config)
+		ok   bool
+	}{
+		{"base", func(*Config) {}, true},
+		{"no listen", func(c *Config) { c.Listen = nil }, false},
+		{"empty host", func(c *Config) { c.Listen = []string{":7443"} }, false},
+		{"any v4", func(c *Config) { c.Listen = []string{"0.0.0.0:7443"} }, false},
+		{"any v6", func(c *Config) { c.Listen = []string{"[::]:7443"} }, false},
+		{"hostname", func(c *Config) { c.Listen = []string{"myhost:7443"} }, false},
+		{"short key", func(c *Config) { c.Key = base64.StdEncoding.EncodeToString(make([]byte, 16)) }, false},
+		{"key not base64", func(c *Config) { c.Key = "!!!" }, false},
+		{"dup folder", func(c *Config) { c.Folders = append(c.Folders, Folder{"kp", "/srv/other"}) }, false},
+		{"slash in name", func(c *Config) { c.Folders[0].Name = "a/b" }, false},
+		{"empty name", func(c *Config) { c.Folders[0].Name = "" }, false},
+		{"relative path", func(c *Config) { c.Folders[0].Path = "srv/kp" }, false},
+		{"no folders", func(c *Config) { c.Folders = nil }, false},
+	}
+	for _, tc := range cases {
+		c := server()
+		tc.mut(c)
+		if err := c.ValidateServer(); (err == nil) != tc.ok {
+			t.Errorf("%s: err = %v, want ok = %v", tc.name, err, tc.ok)
+		}
+	}
+}
+
+func client() *Config {
+	return &Config{
+		Device: "mac-1",
+		Key:    goodKey,
+		Servers: []Rule{
+			{Wifi: "Home", Addr: "192.168.1.10:7443"},
+			{VPN: "10.8.0.0/24", Addr: "10.8.0.1:7443"},
+			{Subnet: "192.168.1.0/24", Addr: "192.168.1.10:7443"},
+			{Addr: "192.168.1.10:7443"},
+		},
+		Folders: []Folder{{Name: "kp", Path: "/home/u/kp"}},
+	}
+}
+
+func TestValidateClient(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*Config)
+		ok   bool
+	}{
+		{"base", func(*Config) {}, true},
+		{"space in device", func(c *Config) { c.Device = "mac book" }, false},
+		{"empty device", func(c *Config) { c.Device = "" }, false},
+		{"no addr", func(c *Config) { c.Servers[0].Addr = "" }, false},
+		{"addr without port", func(c *Config) { c.Servers[0].Addr = "192.168.1.10" }, false},
+		{"two conditions", func(c *Config) { c.Servers[0].VPN = "10.8.0.0/24" }, false},
+		{"vpn not cidr", func(c *Config) { c.Servers[1].VPN = "10.8.0.0" }, false},
+		{"subnet not cidr", func(c *Config) { c.Servers[2].Subnet = "home" }, false},
+		{"no servers", func(c *Config) { c.Servers = nil }, false},
+		{"short key", func(c *Config) { c.Key = "AAAA" }, false},
+		{"no folders", func(c *Config) { c.Folders = nil }, false},
+	}
+	for _, tc := range cases {
+		c := client()
+		tc.mut(c)
+		if err := c.ValidateClient(); (err == nil) != tc.ok {
+			t.Errorf("%s: err = %v, want ok = %v", tc.name, err, tc.ok)
+		}
+	}
+}
