@@ -43,4 +43,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
 
     testImplementation("junit:junit:4.13.2")
+    // org.json is part of Android; tests on the JVM need the library.
+    testImplementation("org.json:json:20260814")
 }
