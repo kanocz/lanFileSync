@@ -2,3 +2,8 @@
 /test/
 /macos/.build/
 /macos/build/
+/android/build/
+/android/app/build/
+/android/app/libs/
+/android/.gradle/
+/android/local.properties
