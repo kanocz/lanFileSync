@@ -15,13 +15,14 @@ import (
 
 	"github.com/kanocz/lanFileSync/internal/client"
 	"github.com/kanocz/lanFileSync/internal/config"
+	"github.com/kanocz/lanFileSync/internal/netcond"
 	"github.com/kanocz/lanFileSync/internal/server"
 )
 
 const usage = `usage:
   lansync keygen
   lansync server -c <config> [-init]
-  lansync client -c <config> [-once]
+  lansync client -c <config> [-once | -check]
 `
 
 func main() {
@@ -86,7 +87,7 @@ func runClient(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("client", flag.ExitOnError)
 	path := fs.String("c", "", "config file")
 	once := fs.Bool("once", false, "sync every folder once, then exit")
-	addr := fs.String("addr", "", "server address (temporary, until network rules are wired in)")
+	check := fs.Bool("check", false, "print the network state and the server the rules select, then exit")
 	fs.Parse(args)
 	cfg, err := config.Load(*path)
 	if err != nil {
@@ -94,6 +95,9 @@ func runClient(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	if err := cfg.ValidateClient(); err != nil {
 		return err
+	}
+	if *check {
+		return netCheck(cfg)
 	}
 	c, err := client.New(cfg, log, func(e client.Event) {
 		log.Warn(e.Kind, "folder", e.Folder, "path", e.Path, "err", e.Err)
@@ -104,7 +108,32 @@ func runClient(ctx context.Context, log *slog.Logger, args []string) error {
 	if !*once {
 		return errors.New("continuous mode is not built yet; use -once")
 	}
-	return syncOnce(ctx, c, cfg, *addr)
+	addr := netcond.Pick(cfg.Servers, netcond.Probe())
+	if addr == "" {
+		log.Info("no matching network; nothing was contacted")
+		return nil
+	}
+	return syncOnce(ctx, c, cfg, addr)
+}
+
+// netCheck shows what the network rules see, for working out why the
+// client does or does not sync.
+func netCheck(cfg *config.Config) error {
+	s := netcond.Probe()
+	fmt.Printf("wifi: %q\n", s.SSID)
+	for _, i := range s.Ifaces {
+		kind := "lan"
+		if i.PointToPoint {
+			kind = "tunnel"
+		}
+		fmt.Printf("%-10s %-6s %v\n", i.Name, kind, i.Addrs)
+	}
+	if addr := netcond.Pick(cfg.Servers, s); addr != "" {
+		fmt.Println("server:", addr)
+	} else {
+		fmt.Println("server: none, no rule matches this network")
+	}
+	return nil
 }
 
 // syncOnce runs one pass over every folder and reports the first error
