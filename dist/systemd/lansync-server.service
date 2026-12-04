@@ -1,0 +1,14 @@
+[Unit]
+Description=lansync server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Set to the user who owns the synced folders.
+User=CHANGE_ME
+ExecStart=/usr/local/bin/lansync server -c /etc/lansync/server.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

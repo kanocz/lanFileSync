@@ -1,0 +1,10 @@
+[Unit]
+Description=lansync client
+
+[Service]
+ExecStart=%h/.local/bin/lansync client -c %h/.config/lansync/client.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
