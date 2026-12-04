@@ -750,3 +750,45 @@ func TestBlockedPathDoesNotStopOthers(t *testing.T) {
 	wantContent(t, c.root, "notes/a.txt", "on the client")
 	wantContent(t, w2.root, "notes", "a file where the client has a directory")
 }
+
+// The list of conflict copies comes from the scan, so it is the same
+// after a restart as right after the conflict.
+func TestSyncedListsConflicts(t *testing.T) {
+	w := newWorld(t, true)
+	a, b := w.peer("A"), w.peer("B")
+	write(t, a.root, "db.kdbx", "base")
+	a.sync()
+	b.sync()
+	write(t, a.root, "db.kdbx", "from A")
+	write(t, b.root, "db.kdbx", "from B")
+	a.sync()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for round := range 2 {
+		_, got, err := b.c.syncFolder(ctx, w.addr, b.folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev := b.eventsOf("conflict")
+		if len(ev) != 1 {
+			t.Fatalf("conflict events = %+v", ev)
+		}
+		if len(got) != 1 || got[0] != ev[0].Path {
+			t.Errorf("round %d: conflicts = %v, want [%s]", round, got, ev[0].Path)
+		}
+	}
+	_, got, _ := a.c.syncFolder(ctx, w.addr, a.folder)
+	if len(got) != 1 {
+		t.Fatalf("A, which received the copy, lists %v", got)
+	}
+
+	// Merged and deleted on A: gone from both lists.
+	os.Remove(filepath.Join(a.root, got[0]))
+	if _, got, _ := a.c.syncFolder(ctx, w.addr, a.folder); len(got) != 0 {
+		t.Errorf("A still lists %v after deleting the copy", got)
+	}
+	if _, got, _ := b.c.syncFolder(ctx, w.addr, b.folder); len(got) != 0 {
+		t.Errorf("B still lists %v after the deletion arrived", got)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -268,5 +269,42 @@ func TestNetworkGoneWithinSettle(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if reqs := w.requests(""); len(reqs) != 0 {
 		t.Fatalf("requests sent after leaving the allowed network: %v", reqs)
+	}
+}
+
+// kinds returns what the client reported, as "kind:detail" strings.
+func (p *peer) kinds() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for _, e := range p.events {
+		switch e.Kind {
+		case "network":
+			out = append(out, "network:"+e.Server)
+		default:
+			out = append(out, e.Kind+":"+e.Folder)
+		}
+	}
+	return out
+}
+
+func TestRunReportsState(t *testing.T) {
+	w := newWorld(t, true)
+	a := w.peer("A")
+	r := startRun(t, a, w.addr, home)
+	want := []string{"network:" + w.addr, "syncing:docs", "synced:docs"}
+	if !eventually(func() bool { return len(a.kinds()) >= len(want) }) {
+		t.Fatalf("events = %v, want %v", a.kinds(), want)
+	}
+	if got := a.kinds()[:len(want)]; !slices.Equal(got, want) {
+		t.Fatalf("events = %v, want %v", got, want)
+	}
+	if ev := a.eventsOf("synced"); len(ev[0].Conflicts) != 0 {
+		t.Errorf("conflicts in an empty folder: %v", ev[0].Conflicts)
+	}
+
+	r.network(netcond.Snapshot{})
+	if !eventually(func() bool { k := a.kinds(); return k[len(k)-1] == "network:" }) {
+		t.Fatalf("no network event after the network went away: %v", a.kinds())
 	}
 }

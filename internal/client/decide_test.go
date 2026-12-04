@@ -48,3 +48,20 @@ func TestConflictName(t *testing.T) {
 		}
 	}
 }
+
+func TestIsConflictName(t *testing.T) {
+	at := time.Date(2026, 12, 4, 15, 30, 0, 0, time.Local)
+	for name, want := range map[string]bool{
+		ConflictName("db/passwords.kdbx", "mac", at):  true,
+		ConflictName(".profile", "my-laptop_2", at):   true,
+		ConflictName("notes", "mac", at):              true,
+		"passwords.kdbx":                              false,
+		"notes.conflict.txt":                          false,
+		"a.conflict-mac-2026.txt":                     false,
+		"db.conflict-mac-20261204-153000.kdbx/inside": false,
+	} {
+		if got := IsConflictName(name); got != want {
+			t.Errorf("IsConflictName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

@@ -65,6 +65,8 @@ func (c *Client) Run(ctx context.Context, d RunDeps) error {
 		snap := d.Probe()
 		addr := netcond.Pick(c.cfg.Servers, snap)
 
+		c.notify(Event{Kind: "network", Server: addr})
+
 		connCtx, drop := context.WithCancel(ctx)
 		var wg sync.WaitGroup
 		if addr == "" {
@@ -113,7 +115,8 @@ func (c *Client) Run(ctx context.Context, d RunDeps) error {
 func (c *Client) keepSynced(ctx context.Context, addr string, f config.Folder, local <-chan struct{}) {
 	retry := retryMin
 	for ctx.Err() == nil {
-		seq, err := c.SyncFolder(ctx, addr, f)
+		c.notify(Event{Kind: "syncing", Folder: f.Name})
+		seq, conflicts, err := c.syncFolder(ctx, addr, f)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -125,6 +128,7 @@ func (c *Client) keepSynced(ctx context.Context, addr string, f config.Folder, l
 			continue
 		}
 		retry = retryMin
+		c.notify(Event{Kind: "synced", Folder: f.Name, Conflicts: conflicts})
 
 		waitCtx, stopWait := context.WithCancel(ctx)
 		remote := make(chan struct{})

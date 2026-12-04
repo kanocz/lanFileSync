@@ -3,6 +3,7 @@ package client
 
 import (
 	"path"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -59,3 +60,8 @@ func ConflictName(rel, device string, t time.Time) string {
 	stem := strings.TrimSuffix(base, ext)
 	return dir + stem + ".conflict-" + device + "-" + t.Format("20060102-150405") + ext
 }
+
+var conflictRE = regexp.MustCompile(`\.conflict-[A-Za-z0-9_-]+-\d{8}-\d{6}(\.[^./]*)?$`)
+
+// IsConflictName reports whether rel looks like a name ConflictName made.
+func IsConflictName(rel string) bool { return conflictRE.MatchString(rel) }

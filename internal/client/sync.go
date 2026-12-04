@@ -29,10 +29,12 @@ import (
 
 // Event is something the user should see.
 type Event struct {
-	Kind   string // "conflict" or "error"
-	Folder string
-	Path   string // for a conflict, the name of the copy that was kept
-	Err    error
+	Kind      string // "network", "syncing", "synced", "error", "conflict"
+	Folder    string
+	Path      string // conflict: the copy that was kept; error: the file, "" for the whole folder
+	Err       error
+	Server    string   // network: the address in use, "" when no rule matches
+	Conflicts []string // synced: conflict copies present in the folder, sorted
 }
 
 // ErrFolderID means the server now serves a different folder under the
@@ -149,17 +151,24 @@ func (c *Client) Wait(ctx context.Context, addr, folder string, seq uint64) (uin
 // SyncFolder brings one folder in line with the server. It returns the
 // folder's seq as of the index its last round worked from, for Wait.
 func (c *Client) SyncFolder(ctx context.Context, addr string, f config.Folder) (uint64, error) {
+	seq, _, err := c.syncFolder(ctx, addr, f)
+	return seq, err
+}
+
+// syncFolder is SyncFolder that also lists the conflict copies it saw
+// in the folder.
+func (c *Client) syncFolder(ctx context.Context, addr string, f config.Folder) (uint64, []string, error) {
 	for range maxRounds {
 		p := &pass{c: c, ctx: ctx, addr: addr, f: f}
 		seq, err := p.run()
 		if err != nil {
-			return 0, fmt.Errorf("folder %q: %w", f.Name, err)
+			return 0, nil, fmt.Errorf("folder %q: %w", f.Name, err)
 		}
 		if !p.again {
-			return seq, nil
+			return seq, p.conflicts, nil
 		}
 	}
-	return 0, fmt.Errorf("folder %q: still changing after %d rounds", f.Name, maxRounds)
+	return 0, nil, fmt.Errorf("folder %q: still changing after %d rounds", f.Name, maxRounds)
 }
 
 // pass is one round over one folder.
@@ -169,8 +178,9 @@ type pass struct {
 	addr string
 	f    config.Folder
 
-	st    *State
-	again bool // something moved under us; another round is needed
+	st        *State
+	again     bool     // something moved under us; another round is needed
+	conflicts []string // conflict copies found by the scan, sorted
 }
 
 func (p *pass) run() (uint64, error) {
@@ -210,6 +220,15 @@ func (p *pass) run() (uint64, error) {
 	paths = slices.AppendSeq(paths, maps.Keys(ir.Files))
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
+	// Conflict copies in the folder once this round is done: the ones
+	// the scan saw, plus those downloaded, minus those deleted.
+	copies := map[string]bool{}
+	for rel := range local {
+		if IsConflictName(rel) {
+			copies[rel] = true
+		}
+	}
+	defer func() { p.conflicts = slices.Sorted(maps.Keys(copies)) }()
 
 	// ponytail: names differing only in case are treated as a collision on
 	// every platform, and only by ASCII/Unicode lower-casing; no NFC/NFD
@@ -272,6 +291,15 @@ func (p *pass) run() (uint64, error) {
 				return 0, fmt.Errorf("%s: %w", rel, err)
 			}
 			p.fail(rel, err)
+			continue
+		}
+		if IsConflictName(rel) {
+			switch st.action {
+			case Download:
+				copies[rel] = true
+			case DeleteLocal:
+				delete(copies, rel)
+			}
 		}
 	}
 	return ir.Seq, nil
