@@ -1,0 +1,9 @@
+{"event":"hello","folders":[{"name":"keepass","path":"/Users/me/Sync/keepass"},{"name":"docs","path":"/Users/me/Мои документы"}]}
+{"event":"network","server":"192.168.1.10:7443"}
+{"event":"network"}
+{"event":"syncing","folder":"keepass"}
+{"event":"synced","folder":"keepass"}
+{"event":"synced","folder":"keepass","conflicts":["db/passwords.conflict-mac-20261204-153000.kdbx"]}
+{"event":"error","folder":"keepass","error":"folder \"keepass\": connection refused"}
+{"event":"error","folder":"docs","path":"отчёт 1.txt","error":"this name cannot be synced"}
+{"event":"conflict","folder":"keepass","path":"db/passwords.conflict-mac-20261204-153000.kdbx"}

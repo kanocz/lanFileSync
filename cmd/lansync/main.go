@@ -24,7 +24,7 @@ import (
 const usage = `usage:
   lansync keygen
   lansync server -c <config> [-init]
-  lansync client -c <config> [-once | -check]
+  lansync client -c <config> [-once | -check | -ui]
 `
 
 func main() {
@@ -90,7 +90,11 @@ func runClient(ctx context.Context, log *slog.Logger, args []string) error {
 	path := fs.String("c", "", "config file")
 	once := fs.Bool("once", false, "sync every folder once, then exit")
 	check := fs.Bool("check", false, "print the network state and the server the rules select, then exit")
+	ui := fs.Bool("ui", false, "run under the menu bar app: commands on stdin, events on stdout")
 	fs.Parse(args)
+	if *ui && (*once || *check) {
+		return errors.New("-ui cannot be combined with -once or -check")
+	}
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -100,6 +104,9 @@ func runClient(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 	if *check {
 		return netCheck(cfg)
+	}
+	if *ui {
+		return runUI(ctx, cfg, log, os.Stdin, os.Stdout)
 	}
 	c, err := client.New(cfg, log, notify)
 	if err != nil {
