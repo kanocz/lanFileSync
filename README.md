@@ -43,6 +43,13 @@ files hold it in clear text, so keep them readable by their owner only
 lansync keygen
 ```
 
+Start from the example and edit it; `install -m 600` keeps the key
+unreadable to other users:
+
+```sh
+sudo install -D -m 600 -o <service user> dist/examples/server.json /etc/lansync/server.json
+```
+
 `/etc/lansync/server.json`:
 
 ```json
@@ -83,6 +90,11 @@ sudo systemctl enable --now lansync-server
 ```
 
 ## Client
+
+```sh
+mkdir -p ~/.config/lansync
+install -m 600 dist/examples/client.json ~/.config/lansync/client.json
+```
 
 `~/.config/lansync/client.json`:
 

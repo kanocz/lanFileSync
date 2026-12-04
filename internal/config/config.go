@@ -63,11 +63,11 @@ func Load(path string) (*Config, error) {
 
 func (c *Config) KeyBytes() ([]byte, error) {
 	k, err := base64.StdEncoding.DecodeString(c.Key)
-	if err != nil {
-		return nil, fmt.Errorf("key: %w", err)
+	if err == nil && len(k) != 32 {
+		err = fmt.Errorf("got %d bytes, want 32", len(k))
 	}
-	if len(k) != 32 {
-		return nil, fmt.Errorf("key: got %d bytes, want 32", len(k))
+	if err != nil {
+		return nil, fmt.Errorf("key: %w; generate one with `lansync keygen`", err)
 	}
 	return k, nil
 }

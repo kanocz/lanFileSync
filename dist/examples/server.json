@@ -1,0 +1,8 @@
+{
+  "device": "server",
+  "key": "REPLACE_WITH_OUTPUT_OF_lansync_keygen",
+  "listen": ["192.168.1.10:7443"],
+  "folders": [
+    {"name": "keepass", "path": "/srv/sync/keepass"}
+  ]
+}

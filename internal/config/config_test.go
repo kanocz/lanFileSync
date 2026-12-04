@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -110,6 +111,29 @@ func TestValidateClient(t *testing.T) {
 		tc.mut(c)
 		if err := c.ValidateClient(); (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok = %v", tc.name, err, tc.ok)
+		}
+	}
+}
+
+// The example configs must stay loadable: Load rejects unknown fields, so
+// a renamed option would otherwise leave a broken example behind. As
+// shipped they carry a placeholder key and must be refused until the
+// owner pastes a real one.
+func TestExamples(t *testing.T) {
+	for name, validate := range map[string]func(*Config) error{
+		"server.json": (*Config).ValidateServer,
+		"client.json": (*Config).ValidateClient,
+	} {
+		c, err := Load(filepath.Join("..", "..", "dist", "examples", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validate(c); err == nil || !strings.Contains(err.Error(), "lansync keygen") {
+			t.Errorf("%s with the placeholder key: got %v, want an error naming lansync keygen", name, err)
+		}
+		c.Key = goodKey
+		if err := validate(c); err != nil {
+			t.Errorf("%s with a real key: %v", name, err)
 		}
 	}
 }

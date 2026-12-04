@@ -1,0 +1,11 @@
+{
+  "device": "laptop",
+  "key": "REPLACE_WITH_OUTPUT_OF_lansync_keygen",
+  "servers": [
+    {"wifi": "HomeNet",    "addr": "192.168.1.10:7443"},
+    {"vpn": "10.8.0.0/24", "addr": "10.8.0.1:7443"}
+  ],
+  "folders": [
+    {"name": "keepass", "path": "~/Sync/keepass"}
+  ]
+}
