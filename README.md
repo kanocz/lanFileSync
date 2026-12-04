@@ -181,11 +181,14 @@ missing, "Open Config" creates it from the example. Stop a
 `lansync client` running in a terminal for the same folders before starting
 the app: two clients on one folder share one state file.
 
-On first launch macOS asks for two permissions:
+On first launch macOS asks for three permissions:
 
 - Location, which is how macOS guards the Wi-Fi name. lansync reads the
   name and nothing else. Without it `wifi` rules do not match and the menu
   says so; `vpn`, `subnet` and unconditional rules still work.
+- Local Network (macOS 15 and later), which an app needs before it may
+  connect to an address in the LAN. Without it connections to a server in
+  the LAN fail.
 - Notifications, used for conflicts.
 
 The icon shows one of five states:
