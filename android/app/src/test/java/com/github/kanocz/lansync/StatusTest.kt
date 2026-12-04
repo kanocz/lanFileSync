@@ -90,6 +90,12 @@ class StatusTest {
         assertEquals(Status(), Status.fromJson(""))
     }
 
+    @Test fun aPassThatEndedEarlyLeavesNothingSyncing() {
+        val s = home.all(ev("synced", "docs"), ev("syncing", "keepass")).settled()
+        assertEquals(listOf(FolderState.IDLE, FolderState.OK), s.folders.map { it.state })
+        assertEquals(Summary.OK, summary(s, true, true))
+    }
+
     @Test fun withFoldersKeepsHistory() {
         val s = home.all(ev("synced", "keepass"), now = 9).withFolders(listOf("photos", "keepass"))
         assertEquals(listOf("photos", "keepass"), s.folders.map { it.name })

@@ -46,6 +46,13 @@ data class Status(
         else -> this
     }
 
+    /**
+     * For a pass that ended without reporting every folder, because it
+     * was cancelled: nothing is syncing any more.
+     */
+    fun settled(): Status =
+        copy(folders = folders.map { if (it.state == FolderState.SYNCING) it.copy(state = FolderState.IDLE) else it })
+
     private fun folder(e: CoreEvent, change: (FolderStatus) -> FolderStatus): Status {
         val name = e.folder ?: return this
         val known = if (folders.any { it.name == name }) folders else folders + FolderStatus(name)
