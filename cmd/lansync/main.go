@@ -2,16 +2,26 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
+	"flag"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/kanocz/lanFileSync/internal/client"
+	"github.com/kanocz/lanFileSync/internal/config"
+	"github.com/kanocz/lanFileSync/internal/server"
 )
 
 const usage = `usage:
   lansync keygen
   lansync server -c <config> [-init]
-  lansync client -c <config> [-once] [-check]
+  lansync client -c <config> [-once]
 `
 
 func main() {
@@ -19,15 +29,23 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	var err error
 	switch os.Args[1] {
 	case "keygen":
 		err = keygen()
+	case "server":
+		err = runServer(ctx, log, os.Args[2:])
+	case "client":
+		err = runClient(ctx, log, os.Args[2:])
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "lansync:", err)
 		os.Exit(1)
 	}
@@ -40,4 +58,66 @@ func keygen() error {
 	}
 	fmt.Println(base64.StdEncoding.EncodeToString(k))
 	return nil
+}
+
+func runServer(ctx context.Context, log *slog.Logger, args []string) error {
+	fs := flag.NewFlagSet("server", flag.ExitOnError)
+	path := fs.String("c", "", "config file")
+	init := fs.Bool("init", false, "mark the configured folders as sync roots, then exit")
+	fs.Parse(args)
+	cfg, err := config.Load(*path)
+	if err != nil {
+		return err
+	}
+	if err := cfg.ValidateServer(); err != nil {
+		return err
+	}
+	if *init {
+		return server.Init(cfg)
+	}
+	srv, err := server.New(cfg, log)
+	if err != nil {
+		return err
+	}
+	return srv.Serve(ctx)
+}
+
+func runClient(ctx context.Context, log *slog.Logger, args []string) error {
+	fs := flag.NewFlagSet("client", flag.ExitOnError)
+	path := fs.String("c", "", "config file")
+	once := fs.Bool("once", false, "sync every folder once, then exit")
+	addr := fs.String("addr", "", "server address (temporary, until network rules are wired in)")
+	fs.Parse(args)
+	cfg, err := config.Load(*path)
+	if err != nil {
+		return err
+	}
+	if err := cfg.ValidateClient(); err != nil {
+		return err
+	}
+	c, err := client.New(cfg, log, func(e client.Event) {
+		log.Warn(e.Kind, "folder", e.Folder, "path", e.Path, "err", e.Err)
+	})
+	if err != nil {
+		return err
+	}
+	if !*once {
+		return errors.New("continuous mode is not built yet; use -once")
+	}
+	return syncOnce(ctx, c, cfg, *addr)
+}
+
+// syncOnce runs one pass over every folder and reports the first error
+// after trying them all.
+func syncOnce(ctx context.Context, c *client.Client, cfg *config.Config, addr string) error {
+	var first error
+	for _, f := range cfg.Folders {
+		if _, err := c.SyncFolder(ctx, addr, f); err != nil {
+			slog.Error("sync failed", "err", err)
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	return first
 }
