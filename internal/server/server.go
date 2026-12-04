@@ -189,6 +189,9 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/index", s.handleIndex)
 	mux.HandleFunc("GET /v1/file/{folder}/{path...}", s.handleGet)
+	mux.HandleFunc("PUT /v1/file/{folder}/{path...}", s.handlePut)
+	mux.HandleFunc("DELETE /v1/file/{folder}/{path...}", s.handleDelete)
+	mux.HandleFunc("GET /v1/wait", s.handleWait)
 	return mux
 }
 
