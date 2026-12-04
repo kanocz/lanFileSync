@@ -160,6 +160,34 @@ func (c *Client) SyncFolder(ctx context.Context, addr string, f config.Folder) (
 	return seq, err
 }
 
+// SyncAll runs one pass over every folder and reports each through
+// syncing, synced and error events. A folder that fails does not stop
+// the others; the first error is returned. No connection is left open.
+func (c *Client) SyncAll(ctx context.Context, addr string) error {
+	defer c.hc.CloseIdleConnections()
+	var first error
+	for _, f := range c.cfg.Folders {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.notify(Event{Kind: "syncing", Folder: f.Name})
+		_, conflicts, err := c.syncFolder(ctx, addr, f)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil:
+			c.log.Warn("sync failed", "folder", f.Name, "err", err)
+			c.notify(Event{Kind: "error", Folder: f.Name, Err: err})
+			if first == nil {
+				first = err
+			}
+		default:
+			c.notify(Event{Kind: "synced", Folder: f.Name, Conflicts: conflicts})
+		}
+	}
+	return first
+}
+
 // syncFolder is SyncFolder that also lists the conflict copies it saw
 // in the folder.
 func (c *Client) syncFolder(ctx context.Context, addr string, f config.Folder) (uint64, []string, error) {

@@ -800,3 +800,71 @@ func TestSyncedListsConflicts(t *testing.T) {
 		t.Errorf("B still lists %v after the deletion arrived", got)
 	}
 }
+
+// twoFolders is a client that syncs "docs", which the server has, and
+// "gone", which it does not.
+func twoFolders(t *testing.T, w *world) (*peer, string) {
+	t.Helper()
+	p := w.peer("A")
+	gone := t.TempDir()
+	cfg := &config.Config{
+		Device:  "A",
+		Key:     b64(testKey),
+		Servers: []config.Rule{{Addr: w.addr}},
+		Folders: []config.Folder{p.folder, {Name: "gone", Path: gone}},
+	}
+	c, err := New(cfg, quiet, func(e Event) {
+		p.mu.Lock()
+		p.events = append(p.events, e)
+		p.mu.Unlock()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.c = c
+	return p, gone
+}
+
+func TestSyncAllReportsEachFolder(t *testing.T) {
+	w := newWorld(t, true)
+	write(t, w.root, "a.txt", "hello")
+	if err := w.srv.Rescan("docs"); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := twoFolders(t, w)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	err := p.c.SyncAll(ctx, w.addr)
+	if err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Fatalf("err = %v, want one that names the folder gone", err)
+	}
+	wantContent(t, p.root, "a.txt", "hello")
+
+	var got []string
+	p.mu.Lock()
+	for _, e := range p.events {
+		got = append(got, e.Kind+":"+e.Folder+":"+e.Path)
+	}
+	p.mu.Unlock()
+	want := []string{"syncing:docs:", "synced:docs:", "syncing:gone:", "error:gone:"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("events = %v, want %v", got, want)
+	}
+}
+
+func TestSyncAllStopsWhenCancelled(t *testing.T) {
+	w := newWorld(t, true)
+	p, _ := twoFolders(t, w)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := p.c.SyncAll(ctx, w.addr); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if ev := p.eventsOf("error"); len(ev) != 0 {
+		t.Fatalf("a cancelled pass reported errors: %v", ev)
+	}
+	if n := len(w.requests("")); n != 0 {
+		t.Fatalf("a cancelled pass made %d requests", n)
+	}
+}

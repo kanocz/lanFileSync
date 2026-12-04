@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -135,5 +136,24 @@ func TestExamples(t *testing.T) {
 		if err := validate(c); err != nil {
 			t.Errorf("%s with a real key: %v", name, err)
 		}
+	}
+}
+
+func TestParse(t *testing.T) {
+	if _, err := Parse([]byte(`{"device":"a","bogus":1}`)); err == nil {
+		t.Fatal("unknown field accepted")
+	}
+	t.Setenv("HOME", "/home/u")
+	body := `{"device":"a","folders":[{"name":"kp","path":"~/Sync/kp"}]}`
+	got, err := Parse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Load(write(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Parse = %+v, Load = %+v", got, want)
 	}
 }

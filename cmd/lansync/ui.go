@@ -36,17 +36,6 @@ type uiLink struct {
 // the kernel reported a network change. A variable so tests can shorten it.
 var nameTimeout = 2 * time.Second
 
-// uiEvent is one line to the shell. Empty fields are left out.
-type uiEvent struct {
-	Event     string          `json:"event"`
-	Folder    string          `json:"folder,omitempty"`
-	Path      string          `json:"path,omitempty"`
-	Error     string          `json:"error,omitempty"`
-	Server    string          `json:"server,omitempty"`
-	Conflicts []string        `json:"conflicts,omitempty"`
-	Folders   []config.Folder `json:"folders,omitempty"`
-}
-
 // uiCommand is one line from the shell.
 type uiCommand struct {
 	SSID *string `json:"ssid"` // current Wi-Fi name, "" when there is none
@@ -59,7 +48,7 @@ func newUILink(out io.Writer) *uiLink {
 	return &uiLink{out: enc, net: make(chan struct{}, 1)}
 }
 
-func (u *uiLink) write(e uiEvent) {
+func (u *uiLink) write(e client.WireEvent) {
 	u.outMu.Lock()
 	defer u.outMu.Unlock()
 	// A failed write means the shell is gone; stdin closes with it and
@@ -69,16 +58,10 @@ func (u *uiLink) write(e uiEvent) {
 
 // hello tells the shell the config was accepted and which folders it names.
 func (u *uiLink) hello(folders []config.Folder) {
-	u.write(uiEvent{Event: "hello", Folders: folders})
+	u.write(client.WireEvent{Event: "hello", Folders: folders})
 }
 
-func (u *uiLink) emit(e client.Event) {
-	out := uiEvent{Event: e.Kind, Folder: e.Folder, Path: e.Path, Server: e.Server, Conflicts: e.Conflicts}
-	if e.Err != nil {
-		out.Error = e.Err.Error()
-	}
-	u.write(out)
-}
+func (u *uiLink) emit(e client.Event) { u.write(e.Wire()) }
 
 // probe is netcond.Probe with the Wi-Fi name the shell sent. macOS
 // gives that name only to the app bundle, not to this process.
@@ -122,7 +105,7 @@ func (u *uiLink) read(in io.Reader, log *slog.Logger, onSSID, syncNow func()) {
 
 // askSSID asks the shell to send the Wi-Fi name again.
 func (u *uiLink) askSSID() {
-	u.write(uiEvent{Event: "ask-ssid"})
+	u.write(client.WireEvent{Event: "ask-ssid"})
 }
 
 // netEvents returns the network signal for the client loop: it fires on

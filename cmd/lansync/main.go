@@ -118,7 +118,7 @@ func runClient(ctx context.Context, log *slog.Logger, args []string) error {
 			log.Info("no matching network; nothing was contacted")
 			return nil
 		}
-		return syncOnce(ctx, c, cfg, addr)
+		return c.SyncAll(ctx, addr)
 	}
 	netEvents, err := netcond.Events(ctx)
 	if err != nil {
@@ -156,19 +156,4 @@ func netCheck(cfg *config.Config) error {
 		fmt.Println("server: none, no rule matches this network")
 	}
 	return nil
-}
-
-// syncOnce runs one pass over every folder and reports the first error
-// after trying them all.
-func syncOnce(ctx context.Context, c *client.Client, cfg *config.Config, addr string) error {
-	var first error
-	for _, f := range cfg.Folders {
-		if _, err := c.SyncFolder(ctx, addr, f); err != nil {
-			slog.Error("sync failed", "err", err)
-			if first == nil {
-				first = err
-			}
-		}
-	}
-	return first
 }

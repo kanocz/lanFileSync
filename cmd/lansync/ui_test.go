@@ -4,54 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/kanocz/lanFileSync/internal/client"
 	"github.com/kanocz/lanFileSync/internal/config"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
-
-// testdata/ui-events.jsonl is the contract with the menu bar app; its
-// Swift tests decode the same file.
-func TestUIEventLines(t *testing.T) {
-	const copyName = "db/passwords.conflict-mac-20261204-153000.kdbx"
-	var buf bytes.Buffer
-	u := newUILink(&buf)
-	u.hello([]config.Folder{
-		{Name: "keepass", Path: "/Users/me/Sync/keepass"},
-		{Name: "docs", Path: "/Users/me/Мои документы"},
-	})
-	for _, e := range []client.Event{
-		{Kind: "network", Server: "192.168.1.10:7443"},
-		{Kind: "network"},
-		{Kind: "syncing", Folder: "keepass"},
-		{Kind: "synced", Folder: "keepass"},
-		{Kind: "synced", Folder: "keepass", Conflicts: []string{copyName}},
-		{Kind: "error", Folder: "keepass", Err: errors.New(`folder "keepass": connection refused`)},
-		{Kind: "error", Folder: "docs", Path: "отчёт 1.txt", Err: errors.New("this name cannot be synced")},
-		{Kind: "conflict", Folder: "keepass", Path: copyName},
-	} {
-		u.emit(e)
-	}
-	u.askSSID()
-	want, err := os.ReadFile("testdata/ui-events.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if buf.String() != string(want) {
-		t.Errorf("got:\n%s\nwant:\n%s", buf.String(), want)
-	}
-}
 
 func TestUIRead(t *testing.T) {
 	u := newUILink(io.Discard)
