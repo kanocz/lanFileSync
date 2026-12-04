@@ -8,7 +8,8 @@ client that talks only to that server, and only while it is on a network you
 have named in its config. Nothing is discovered, relayed or exposed publicly.
 
 Status: the server and the client run on Linux and macOS from the terminal or
-under systemd, and macOS has a menu bar app. The Android app is not built yet.
+under systemd, macOS has a menu bar app, and Android has an app that is
+installed from an APK you build yourself.
 
 ## How it works
 
@@ -214,6 +215,78 @@ copies (a click shows the file in Finder), and these actions:
 If the config is broken the sync process exits, and the app starts it again
 after 5 seconds, then 10, up to 60. "Reload Config" starts it immediately.
 
+## Android app
+
+The app needs Android 13 or newer on an arm64 device. Building it needs Go,
+a JDK (17 or newer) and an Android SDK in `$ANDROID_HOME` with an NDK and
+platform 37.2 (`sdkmanager "platforms;android-37.2"`).
+
+```sh
+android/build.sh
+adb install -r android/app/build/outputs/apk/release/app-release.apk
+```
+
+The script builds the Go core into a library with gomobile, at the version
+`go.mod` pins, and then the APK. The APK is signed with the debug key of the
+machine that built it (`~/.android/debug.keystore`). An update installs over
+the old version only when it was built on the same machine. Otherwise the
+app has to be uninstalled first, and its config goes with it.
+
+Open the app and fill in the form: device name, key, server rules and
+folders. "Paste key" takes the key from the clipboard. A folder path is a
+plain path in shared storage, such as `/storage/emulated/0/Sync/keepass`;
+"Browse" picks one. "Save" has the core check the config and shows what is
+wrong with it. The config is kept in the app's private storage and is left
+out of Android backups and device transfer.
+
+Open the database in KeePassDX from that same folder.
+
+The app asks for these permissions; each has a line at the bottom of the
+screen that shows its state:
+
+| Permission | Why |
+|---|---|
+| All files access | The folders are in shared storage. Without it no pass starts. |
+| Location, precise and "all the time" | Android gives the Wi-Fi name only with it, and in the background only with "all the time". Location also has to be switched on. Asked for only when the config has a `wifi` rule. |
+| Notifications | Conflicts. |
+| Unrestricted battery use | Optional. Without it Android allows an app that is rarely opened a few background passes a day. |
+| "Pause app activity if unused" switched off | Otherwise Android stops the app and resets its permissions after a few months without opening it. |
+
+A pass runs:
+
+- when the app is opened, and on "Sync now";
+- when Wi-Fi or a VPN comes up;
+- every 15 minutes.
+
+Each pass syncs every folder once and closes its connections. There is no
+permanent connection, no file watcher and no ongoing notification. When no
+rule matches the network, a pass contacts nothing and reads no folder. When
+the network changes during a pass so that the rules no longer select the
+same server, the pass stops.
+
+The "Network" line under the status shows what the rules are checked
+against: the Wi-Fi name as Android reports it, and the addresses of each
+network. It does what `lansync client -check` does on a desktop.
+
+Limits of the Android app:
+
+- An edit made on the phone reaches the server with the next pass, not at
+  once. If you leave the network before that pass and change the same file
+  on another device, you get a conflict copy. Opening the app runs a pass
+  immediately.
+- While the phone lies idle with the screen off (Doze), Android postpones
+  background work, even with unrestricted battery use.
+- A background pass has 10 minutes. A file that takes longer to transfer
+  goes through only with the app open.
+- The connection follows Android's default network. If the home Wi-Fi has
+  no internet access and mobile data is on, the default network is the
+  mobile one: a `wifi` rule matches, but the connection leaves through the
+  carrier and fails. A VPN that takes all traffic carries a connection
+  made under a `wifi` rule as well.
+- The app targets API 36. Android 17 closes the local network to apps that
+  target API 37 until they hold `ACCESS_LOCAL_NETWORK`; raising the target
+  means asking for that permission.
+
 ## KeePassXC settings
 
 In Settings → General → File Management:
@@ -249,8 +322,8 @@ the copy. The copy and its deletion sync like any other file, so this can be
 done on any device. KeePassDX has the same function under "Merge from …".
 
 On Linux a conflict also raises a desktop notification when `notify-send` is
-installed. The macOS app posts a system notification and lists the copy in
-its menu. It is always written to the log.
+installed. The macOS and Android apps post a system notification and list
+the copy. It is always written to the log.
 
 ## Moving from Syncthing
 
@@ -302,6 +375,13 @@ The menu bar app has its own tests:
 
 ```sh
 swift test --package-path macos
+```
+
+The Android app's model has JVM tests. They need the core library, so run
+`android/build.sh` once first:
+
+```sh
+cd android && ./gradlew testDebugUnitTest
 ```
 
 The Linux file watcher and network events cannot run on macOS. To test them,

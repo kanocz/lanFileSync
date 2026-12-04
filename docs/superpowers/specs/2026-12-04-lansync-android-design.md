@@ -71,7 +71,7 @@
 
 ## Оболочка
 
-Kotlin, Jetpack Compose с Material 3 и динамическими цветами, WorkManager. Других библиотек нет. Идентификатор `com.github.kanocz.lansync`, минимальная версия Android 13 (API 33), целевая и версия сборки API 36.
+Kotlin, Jetpack Compose с Material 3 и динамическими цветами, WorkManager. Других библиотек нет. Идентификатор `com.github.kanocz.lansync`, минимальная версия Android 13 (API 33), целевая API 36. Компилируется против платформы 37.2: текущие библиотеки AndroidX требуют не ниже 37.1, а на поведение приложения влияет только целевая версия.
 
 ### Экран
 
@@ -87,7 +87,8 @@ Kotlin, Jetpack Compose с Material 3 и динамическими цветам
    passwords.conflict-phone-…kdbx
 ──────────────────────────────────
  Device   [ phone              ]
- Key      [ ••••••••••••••••   ] 👁 📋
+ Key      [ ••••••••••••••••   ]
+          Show key   Paste key
  Servers
    [wifi ▾] [HomeNet    ] [192.168.1.10:7443]  ✕
    [vpn  ▾] [10.8.0.0/24] [10.8.0.1:7443    ]  ✕

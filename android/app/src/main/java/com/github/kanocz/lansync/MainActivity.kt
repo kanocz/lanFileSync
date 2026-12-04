@@ -82,10 +82,11 @@ class MainActivity : ComponentActivity() {
         if (pass?.isActive == true) return
         pass = lifecycleScope.launch {
             // A background pass may be running; wait for it instead of skipping.
-            repeat(20) {
-                if (Syncer.run(this@MainActivity) != Outcome.BUSY) return@repeat refresh()
+            for (attempt in 1..20) {
+                if (Syncer.run(this@MainActivity) != Outcome.BUSY) break
                 delay(500)
             }
+            refresh()
         }
     }
 
