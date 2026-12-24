@@ -386,3 +386,20 @@ func TestNameChangeDuringSettle(t *testing.T) {
 		t.Fatalf("requests after the network stopped matching: %v", got)
 	}
 }
+
+// The tray ends Run to load another config and goes on living, so Run
+// must not leave a connection behind.
+func TestRunClosesConnections(t *testing.T) {
+	w := newWorld(t, true)
+	p := w.peer("laptop")
+	p.c.cfg.Folders[0].Name = "unknown" // refused: the connection is idle until the retry
+	t.Run("run", func(t *testing.T) {
+		startRun(t, p, w.addr, home)
+		if !eventually(func() bool { return len(p.eventsOf("error")) > 0 }) {
+			t.Fatal("no error for a folder the server does not have")
+		}
+	})
+	if !eventually(func() bool { return w.open.Load() == 0 }) {
+		t.Errorf("%d connections open after Run ended", w.open.Load())
+	}
+}

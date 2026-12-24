@@ -9,6 +9,17 @@ import (
 	"github.com/kanocz/lanFileSync/internal/config"
 )
 
+func wantMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != want {
+		t.Errorf("%s: mode %v, want %v", filepath.Base(path), got, want)
+	}
+}
+
 func TestOpenLogStartsOverWhenLarge(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "state", "lansync.log")
 	for _, c := range []struct{ write, want string }{
@@ -26,6 +37,8 @@ func TestOpenLogStartsOverWhenLarge(t *testing.T) {
 			t.Fatalf("log is %d bytes, want %d", len(b), len(c.want))
 		}
 	}
+	wantMode(t, p, 0o600)
+	wantMode(t, filepath.Dir(p), 0o700)
 }
 
 func TestEnsureConfig(t *testing.T) {
@@ -36,13 +49,8 @@ func TestEnsureConfig(t *testing.T) {
 	if _, err := config.Load(p); err != nil {
 		t.Errorf("the example does not parse: %v", err)
 	}
-	fi, err := os.Stat(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o600 { // the file will hold the key
-		t.Errorf("mode = %v, want 0600", fi.Mode().Perm())
-	}
+	wantMode(t, p, 0o600) // the file will hold the key
+	wantMode(t, filepath.Dir(p), 0o700)
 	os.WriteFile(p, []byte("mine"), 0o600)
 	if err := ensureConfig(p); err != nil {
 		t.Fatal(err)
@@ -67,6 +75,15 @@ func TestAutostart(t *testing.T) {
 	want := `Exec="/opt/my apps/lansync" "tray" "-c" "/home/me/50%%/a\\"b\\$c\\\\d.json"` + "\n"
 	if !strings.Contains(string(b), want) {
 		t.Errorf("desktop entry:\n%s\nwant the line:\n%s", b, want)
+	}
+	// The desktop's own settings switch an entry off without deleting it.
+	for _, off := range []string{"Hidden=true\n", "X-GNOME-Autostart-enabled=false\n"} {
+		if err := os.WriteFile(p, append(b, off...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if autostartOn(p) {
+			t.Errorf("on with %q", off)
+		}
 	}
 	if err := setAutostart(p, nil); err != nil {
 		t.Fatal(err)

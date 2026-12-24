@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kanocz/lanFileSync/internal/client"
 	"github.com/kanocz/lanFileSync/internal/config"
@@ -40,6 +41,7 @@ type folder struct {
 type status struct {
 	running bool
 	problem string // why sync is not running
+	hint    string // something the user has to fix for the network rules to work
 	server  string // "" while no network rule matches
 	folders []folder
 }
@@ -135,6 +137,9 @@ func (s *status) lines(limit int) []entry {
 	if s.problem != "" {
 		out = append(out, entry{title: s.problem})
 	}
+	if s.hint != "" {
+		out = append(out, entry{title: s.hint})
+	}
 	var copies []entry
 	for _, f := range s.folders {
 		state := "never"
@@ -168,11 +173,14 @@ func (s *status) lines(limit int) []entry {
 
 const maxLabel = 120 // characters; an error text can be long
 
-// label makes text safe for a menu, where "_" marks a shortcut letter.
+// label makes text safe for a menu, where "_" marks a shortcut letter. A
+// long text loses its middle: the folder stands at the start, the cause
+// of an error at the end.
 func label(s string) string {
-	r := []rune(strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' }), " "))
+	r := []rune(strings.Join(strings.FieldsFunc(s, unicode.IsControl), " "))
 	if len(r) > maxLabel {
-		r = append(r[:maxLabel-1], '…')
+		const head = maxLabel / 3
+		r = slices.Concat(r[:head], []rune("…"), r[len(r)-(maxLabel-head-1):])
 	}
 	return strings.ReplaceAll(string(r), "_", "__")
 }

@@ -36,6 +36,7 @@ var (
 // While no network rule matches, Run opens no connection and only waits
 // for the network to change.
 func (c *Client) Run(ctx context.Context, d RunDeps) error {
+	defer c.hc.CloseIdleConnections()
 	// Watchers outlive network changes: a file saved while offline leaves
 	// a pending signal, and the first pass after reconnecting scans anyway.
 	local := map[string]<-chan struct{}{}

@@ -191,7 +191,7 @@ func (c *Client) SyncAll(ctx context.Context, addr string) error {
 // syncFolder is SyncFolder that also lists the conflict copies it saw
 // in the folder.
 func (c *Client) syncFolder(ctx context.Context, addr string, f config.Folder) (uint64, []string, error) {
-	unlock, err := lockFolder(ctx, f.Path)
+	unlock, err := lockFolder(ctx, f.Path, c.log)
 	if err != nil {
 		return 0, nil, fmt.Errorf("folder %q: %w", f.Name, err)
 	}

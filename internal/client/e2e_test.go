@@ -52,6 +52,7 @@ type world struct {
 	handler http.Handler // what the listener serves; swappable
 	ts      *httptest.Server
 	conns   atomic.Int64 // TCP connections accepted
+	open    atomic.Int64 // of those, the ones still open
 
 	mu     sync.Mutex
 	reqs   []string            // "METHOD /path"
@@ -76,8 +77,12 @@ func (w *world) serveTLS() {
 	}))
 	ts.TLS = sc
 	ts.Config.ConnState = func(_ net.Conn, st http.ConnState) {
-		if st == http.StateNew {
+		switch st {
+		case http.StateNew:
 			w.conns.Add(1)
+			w.open.Add(1)
+		case http.StateClosed:
+			w.open.Add(-1)
 		}
 	}
 	ts.StartTLS()
@@ -899,4 +904,20 @@ func TestPassWaitsForAnotherProcess(t *testing.T) {
 	time.AfterFunc(100*time.Millisecond, func() { other.Close() })
 	p.sync()
 	wantContent(t, w.root, "a.txt", "one")
+
+	// And the other way round: a pass at work holds the folder.
+	write(t, p.root, "b.txt", "two")
+	held := false
+	w.hook(func(r *http.Request) bool { return r.Method == http.MethodPut }, func() {
+		d, err := os.Open(p.root)
+		if err != nil {
+			return
+		}
+		defer d.Close()
+		held = errors.Is(syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+	})
+	p.sync()
+	if !held {
+		t.Error("the folder was free for another process during an upload")
+	}
 }

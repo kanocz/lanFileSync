@@ -3,6 +3,7 @@ package tray
 import (
 	"errors"
 	"fmt"
+	"image"
 	"net/url"
 	"reflect"
 	"strings"
@@ -51,6 +52,9 @@ func TestSummaryAndHeadline(t *testing.T) {
 		{"stopped", stopped, sumStopped, "Sync stopped"},
 		{"no network", online(client.Event{Kind: "network"}), sumOffline, "No matching network"},
 		{"idle", online(), sumOK, "Synced · " + server},
+		{"back online after a cut pass and a failure", online(syncing, failed, client.Event{Kind: "network", Server: server}), sumOK, "Synced · " + server},
+		{"a new pass after a failure", online(failed, client.Event{Kind: "syncing", Folder: "docs"}), sumSyncing, "Syncing… · " + server},
+		{"failed, then synced", online(failed, client.Event{Kind: "synced", Folder: "docs"}), sumOK, "Synced · " + server},
 		{"syncing", online(syncing), sumSyncing, "Syncing… · " + server},
 		{"an error outranks progress elsewhere", online(failed, syncing), sumError, "Error · " + server},
 		{"no network outranks an old error", online(failed, client.Event{Kind: "network"}), sumOffline, "No matching network"},
@@ -108,9 +112,19 @@ func TestFailedFolderAndStoppedSync(t *testing.T) {
 	if got := s.lines(100)[2].title; got != "docs · failed: no route to host" {
 		t.Errorf("line = %q", got)
 	}
+	s.apply(client.Event{Kind: "syncing", Folder: "docs"}, t0)
+	s.apply(client.Event{Kind: "error", Folder: "docs", Err: errors.New("boom")}, t0)
+	if s.folders[1].syncing {
+		t.Error("a failed pass still counts as running")
+	}
 	s.stop(errors.New("client.json: key: got 0 bytes"))
 	if got, want := titles(s.lines(100)), []string{"Sync stopped", "client.json: key: got 0 bytes"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("lines = %q, want %q", got, want)
+	}
+	s.start([]config.Folder{{Name: "docs", Path: "/d"}})
+	s.hint = "Wi-Fi name unavailable: install iw"
+	if got, want := titles(s.lines(100)), []string{"No matching network", "Wi-Fi name unavailable: install iw", "docs · never"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("lines after a restart = %q, want %q", got, want)
 	}
 }
 
@@ -137,12 +151,16 @@ func TestLabel(t *testing.T) {
 	if got := label("my_file__1"); got != "my__file____1" {
 		t.Errorf("label = %q", got)
 	}
-	if got := label("a\nb"); got != "a b" {
+	if got := label("a\nb\x00c"); got != "a b c" { // D-Bus takes no NUL: the whole menu would be lost
 		t.Errorf("label = %q", got)
 	}
-	long := label(strings.Repeat("ж", 500))
+	// The cause of an error is at the end, the folder at the start.
+	long := label("docs: " + strings.Repeat("ж", 500) + ": 404 Not Found: unknown folder")
 	if n := len([]rune(long)); n != maxLabel {
 		t.Errorf("a long label has %d characters, want %d", n, maxLabel)
+	}
+	if !strings.HasPrefix(long, "docs: ") || !strings.HasSuffix(long, ": 404 Not Found: unknown folder") {
+		t.Errorf("label = %q, want both ends kept", long)
 	}
 }
 
@@ -154,6 +172,18 @@ func TestIconsDiffer(t *testing.T) {
 			t.Fatalf("icon %v is not a PNG", s)
 		}
 		seen[png] = true
+		// The tray library garbles the colour of pixels in between.
+		img, _, err := image.Decode(strings.NewReader(png))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for y := range img.Bounds().Dy() {
+			for x := range img.Bounds().Dx() {
+				if _, _, _, a := img.At(x, y).RGBA(); a != 0 && a != 0xffff {
+					t.Fatalf("icon %v: pixel %d,%d is half transparent", s, x, y)
+				}
+			}
+		}
 	}
 	if len(seen) != 5 {
 		t.Errorf("%d different icons, want 5", len(seen))

@@ -1,3 +1,5 @@
+//go:build !android
+
 package tray
 
 import (
@@ -10,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,6 +30,11 @@ import (
 // while it is being clicked would crash the tray library.
 const slots = 40
 
+// quitWait is how long leaving waits for a pass to end. A pass that is
+// hashing a large file does not stop at once. Cutting it off is safe:
+// files are put in place by a rename.
+const quitWait = 2 * time.Second
+
 type app struct {
 	log       *slog.Logger
 	cfgPath   string
@@ -36,12 +44,13 @@ type app struct {
 	notify    func(client.Event)
 	reload    chan struct{}
 
-	mu     sync.Mutex // guards everything below
-	st     status
-	client *client.Client // nil while sync is stopped
-	icon   summary
-	items  []*systray.MenuItem
-	shown  []entry
+	mu        sync.Mutex // guards everything below
+	st        status
+	wifiRules bool           // the config has rules that need the Wi-Fi name
+	client    *client.Client // nil while sync is stopped
+	icon      summary
+	items     []*systray.MenuItem
+	shown     []entry
 }
 
 // Run syncs the folders of the config at cfgPath, or of the default one
@@ -106,8 +115,7 @@ func Run(ctx context.Context, cfgPath string, notify func(client.Event)) error {
 
 	if busErr != nil {
 		a.log.Warn("no desktop session bus; syncing without an icon", "err", busErr)
-		a.loop(ctx)
-		return nil
+		return a.sync(ctx) // no menu, so nothing could reload a broken config
 	}
 	var hosted bool
 	conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, "org.kde.StatusNotifierWatcher").Store(&hosted)
@@ -116,21 +124,27 @@ func Run(ctx context.Context, cfgPath string, notify func(client.Event)) error {
 	}
 
 	a.buildMenu(cancel)
+	// systray.Run would publish the icon while the client already changes
+	// it, and a change made at that moment never reaches the panel. This
+	// start returns once the icon is published.
+	start, _ := systray.RunWithExternalLoop(nil, nil)
+	start()
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		a.loop(ctx)
 	}()
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-conn.Context().Done(): // the desktop session ended
-			cancel()
-		}
-		<-done
-		systray.Quit()
-	}()
-	systray.Run(nil, nil)
+	select {
+	case <-ctx.Done():
+	case <-conn.Context().Done(): // the desktop session ended
+		cancel()
+	}
+	select {
+	case <-done:
+	case <-time.After(quitWait):
+		a.log.Info("a pass was cut off")
+	}
 	return nil
 }
 
@@ -179,12 +193,21 @@ func (a *app) sync(ctx context.Context) error {
 	a.update(func() {
 		a.client = c
 		a.st.start(cfg.Folders)
+		a.wifiRules = slices.ContainsFunc(cfg.Servers, func(r config.Rule) bool { return r.Wifi != "" })
 	})
 	return c.Run(ctx, client.RunDeps{Probe: netcond.Probe, NetEvents: netEvents, Watch: watch.Watch})
 }
 
 func (a *app) event(e client.Event) {
-	a.update(func() { a.st.apply(e, time.Now()) })
+	a.update(func() {
+		a.st.apply(e, time.Now())
+		if e.Kind == "network" { // the first event of a run, then one per change
+			a.st.hint = ""
+			if _, err := netcond.IwPath(); err != nil && a.wifiRules {
+				a.st.hint = "Wi-Fi name unavailable: install iw"
+			}
+		}
+	})
 	a.notify(e)
 }
 

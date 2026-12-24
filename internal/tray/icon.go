@@ -39,7 +39,11 @@ func iconPNG(s summary) []byte {
 			}
 			c := ic.fill
 			c.R, c.G, c.B = mix(c.R, sign), mix(c.G, sign), mix(c.B, sign)
-			c.A = uint8(255 * cover(math.Hypot(x-12, y-12)-11, scale))
+			// All or nothing: the tray library garbles the colour of
+			// half transparent pixels.
+			if math.Hypot(x-12, y-12) > 11 {
+				c.A = 0
+			}
 			img.SetNRGBA(px, py, c)
 		}
 	}

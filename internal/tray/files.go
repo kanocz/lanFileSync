@@ -41,9 +41,20 @@ func ensureConfig(path string) error {
 	return errors.Join(err, f.Close())
 }
 
+// autostartOn reports whether the desktop runs the entry at login. Its
+// own settings may switch an entry off and leave the file in place.
 func autostartOn(entry string) bool {
-	_, err := os.Stat(entry)
-	return err == nil
+	b, err := os.ReadFile(entry)
+	if err != nil {
+		return false
+	}
+	for line := range strings.Lines(string(b)) {
+		switch strings.TrimSpace(line) {
+		case "Hidden=true", "X-GNOME-Autostart-enabled=false":
+			return false
+		}
+	}
+	return true
 }
 
 // setAutostart makes the desktop run argv at login; a nil argv ends that.

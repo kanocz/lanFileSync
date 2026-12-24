@@ -198,7 +198,8 @@ Where nothing shows the icon, sync runs all the same and the log says so.
 | red, cross | sync is stopped, for example by an error in the config |
 
 The menu lists each folder with the time of its last pass and the conflict
-copies (a click opens the directory). Its actions:
+copies (a click opens the directory). If the config has `wifi` rules and `iw`
+is not installed, a line in the menu says so. Its actions:
 
 - "Sync Now" runs a pass at once. Outside an allowed network it does nothing.
 - "Open Config" opens the config, and creates it from the example if it is
@@ -441,10 +442,12 @@ The Android app's model has JVM tests. They need the core library, so run
 cd android && ./gradlew testDebugUnitTest
 ```
 
-The Linux file watcher and network events cannot run on macOS. To test them,
+The Linux file watcher, network events and the tray icon cannot run on macOS.
+The tray test needs `dbus-daemon` and is skipped without it. To test them,
 build the test binaries and run them on a Linux machine:
 
 ```sh
 GOOS=linux GOARCH=amd64 go test -c -o watch.test ./internal/watch
 GOOS=linux GOARCH=amd64 go test -c -o netcond.test ./internal/netcond
+GOOS=linux GOARCH=amd64 go test -c -o tray.test ./internal/tray
 ```
