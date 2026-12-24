@@ -15,8 +15,8 @@ client that talks only to that server, and only while it is on a network you
 have named in its config. Nothing is discovered, relayed or exposed publicly.
 
 Status: the server and the client run on Linux and macOS from the terminal or
-under systemd, macOS has a menu bar app, and Android has an app that is
-installed from an APK you build yourself.
+under systemd, Linux desktops have a tray icon, macOS has a menu bar app, and
+Android has an app that is installed from an APK you build yourself.
 
 ## How it works
 
@@ -133,7 +133,8 @@ install -D -m 644 dist/systemd/lansync-client.service ~/.config/systemd/user/lan
 systemctl --user enable --now lansync-client
 ```
 
-On macOS use the menu bar app, described below.
+That service has no user interface. On a desktop use the tray icon instead,
+and on macOS the menu bar app; both are described below.
 
 `lansync client -c <config> -once` runs a single pass and exits.
 
@@ -168,6 +169,48 @@ lansync client -c ~/.config/lansync/client.json -check
 It prints the Wi-Fi name, the interfaces with their addresses, and the server
 the rules select. On a Mac the name is always empty in this output.
 
+## Linux tray icon
+
+`lansync tray` is the client with an icon and a menu. It is part of the same
+binary, needs no GTK or Qt, and reads the same
+`~/.config/lansync/client.json` (`-c <config>` names another file).
+
+```sh
+systemctl --user disable --now lansync-client    # if the service is set up
+install -D lansync ~/.local/bin/lansync
+install -D -m 644 dist/desktop/lansync.desktop ~/.local/share/applications/lansync.desktop
+```
+
+After that "lansync" is in the applications menu. The entry runs
+`lansync tray`, so `~/.local/bin` has to be in the session's `PATH`;
+otherwise write the full path into the `Exec=` line.
+
+The panel has to support StatusNotifierItem. KDE Plasma and the XFCE panel do.
+GNOME needs the AppIndicator extension (`gnome-shell-extension-appindicator`).
+Where nothing shows the icon, sync runs all the same and the log says so.
+
+| Icon | Meaning |
+|---|---|
+| green, check mark | every folder is in sync |
+| blue, two arrows | a pass is running |
+| orange, exclamation mark | a pass failed or skipped files; the menu names them |
+| grey, bar | no network rule matches; nothing is contacted |
+| red, cross | sync is stopped, for example by an error in the config |
+
+The menu lists each folder with the time of its last pass and the conflict
+copies (a click opens the directory). Its actions:
+
+- "Sync Now" runs a pass at once. Outside an allowed network it does nothing.
+- "Open Config" opens the config, and creates it from the example if it is
+  missing.
+- "Reload Config" reads the config again. Use it after every edit.
+- "Open Log" opens `~/.local/state/lansync/lansync.log`. The file is emptied
+  at launch once it exceeds 1 MiB.
+- "Launch at Login" writes or removes `~/.config/autostart/lansync.desktop`.
+
+If the service is left running next to the tray icon, the two take turns on
+each folder and no data is lost, but "Quit" then stops only one of them.
+
 ## macOS menu bar app
 
 Build it on the Mac that will run it. Go and the Xcode command line tools
@@ -185,9 +228,9 @@ certificate macOS remembers the permissions across rebuilds. Without one
 the signature is ad hoc and macOS asks again after each build.
 
 The app reads the same `~/.config/lansync/client.json`. If the file is
-missing, "Open Config" creates it from the example. Stop a
-`lansync client` running in a terminal for the same folders before starting
-the app: two clients on one folder share one state file.
+missing, "Open Config" creates it from the example. A `lansync client`
+running in a terminal for the same folders is not needed any more; if both
+run, they take turns on each folder.
 
 On first launch macOS asks for three permissions:
 

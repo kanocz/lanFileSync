@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=lansync
+Comment=Folder sync inside the LAN or VPN
+Exec=lansync tray
+Icon=emblem-synchronized
+Categories=Network;FileTransfer;
+Terminal=false

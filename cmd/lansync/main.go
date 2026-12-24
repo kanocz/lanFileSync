@@ -18,6 +18,7 @@ import (
 	"github.com/kanocz/lanFileSync/internal/config"
 	"github.com/kanocz/lanFileSync/internal/netcond"
 	"github.com/kanocz/lanFileSync/internal/server"
+	"github.com/kanocz/lanFileSync/internal/tray"
 	"github.com/kanocz/lanFileSync/internal/watch"
 )
 
@@ -25,6 +26,7 @@ const usage = `usage:
   lansync keygen
   lansync server -c <config> [-init]
   lansync client -c <config> [-once | -check | -ui]
+  lansync tray [-c <config>]
 `
 
 func main() {
@@ -44,6 +46,11 @@ func main() {
 		err = runServer(ctx, log, os.Args[2:])
 	case "client":
 		err = runClient(ctx, log, os.Args[2:])
+	case "tray":
+		fs := flag.NewFlagSet("tray", flag.ExitOnError)
+		path := fs.String("c", "", "config file (default ~/.config/lansync/client.json)")
+		fs.Parse(os.Args[2:])
+		err = tray.Run(ctx, *path, notify)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -134,7 +141,10 @@ func notify(e client.Event) {
 		return
 	}
 	if bin, err := exec.LookPath("notify-send"); err == nil {
-		exec.Command(bin, "lansync: conflict", e.Folder+"/"+e.Path).Start()
+		cmd := exec.Command(bin, "lansync: conflict", e.Folder+"/"+e.Path)
+		if cmd.Start() == nil {
+			go cmd.Wait() // a finished child stays in the process table until then
+		}
 	}
 }
 

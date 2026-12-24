@@ -3,8 +3,10 @@ module github.com/kanocz/lanFileSync
 go 1.27.3
 
 require (
+	fyne.io/systray v1.12.2
 	github.com/fsnotify/fsevents v0.2.0
 	github.com/fsnotify/fsnotify v1.10.1
+	github.com/godbus/dbus/v5 v5.2.4
 	golang.org/x/sys v0.50.0
 )
 
