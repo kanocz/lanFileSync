@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -867,4 +868,35 @@ func TestSyncAllStopsWhenCancelled(t *testing.T) {
 	if n := len(w.requests("")); n != 0 {
 		t.Fatalf("a cancelled pass made %d requests", n)
 	}
+}
+
+// A lansync service and the tray app may run on the same folder. They
+// share its state file, so a pass waits while the other one works.
+func TestPassWaitsForAnotherProcess(t *testing.T) {
+	w := newWorld(t, true)
+	p := w.peer("laptop")
+	write(t, p.root, "a.txt", "one")
+	other, err := os.Open(p.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	w.clearRequests()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, err = p.c.SyncFolder(ctx, w.addr, p.folder)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v while another process holds the folder, want deadline exceeded", err)
+	}
+	if got := w.requests(""); len(got) != 0 {
+		t.Errorf("requests during another process's pass: %v", got)
+	}
+
+	time.AfterFunc(100*time.Millisecond, func() { other.Close() })
+	p.sync()
+	wantContent(t, w.root, "a.txt", "one")
 }
