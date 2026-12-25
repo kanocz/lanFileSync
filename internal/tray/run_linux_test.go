@@ -69,6 +69,20 @@ func TestNoSessionBus(t *testing.T) {
 	}
 }
 
+// Only Plasma is given a file: it alone is known to recolour one.
+func TestIconName(t *testing.T) {
+	for desktop, want := range map[string]bool{"KDE": true, "ubuntu:GNOME": false, "XFCE": false, "": false} {
+		t.Setenv("XDG_CURRENT_DESKTOP", desktop)
+		if got := onPlasma(); got != want {
+			t.Errorf("%q: %v, want %v", desktop, got, want)
+		}
+	}
+	all, _ := item{&app{icon: sumOK}}.GetAll("")
+	if name := all["IconName"].Value(); name != "" {
+		t.Errorf("IconName %q without an icon file, want none so that the pixels are used", name)
+	}
+}
+
 var trayRan bool
 
 // TestTray drives the whole tray over a private session bus. It opens no
@@ -99,6 +113,7 @@ func TestTray(t *testing.T) {
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", strings.TrimSpace(addr))
 	t.Setenv("XDG_STATE_HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_CURRENT_DESKTOP", "KDE")
 	cfg := filepath.Join(dir, "client.json")
 	good := fmt.Sprintf(`{"device":"t","key":%q,"servers":[{"wifi":"Nowhere","addr":"127.0.0.1:1"}],"folders":[{"name":"docs","path":%q}]}`,
 		base64.StdEncoding.EncodeToString(make([]byte, 32)), t.TempDir())
@@ -116,11 +131,11 @@ func TestTray(t *testing.T) {
 	item := conn.Object("com.github.kanocz.lansync", "/StatusNotifierItem")
 	menu := conn.Object("com.github.kanocz.lansync", "/StatusNotifierItem/menu")
 
-	// wait returns once the menu starts with the headline and the
-	// published icon has the colour of the state.
+	// wait returns once the menu starts with the headline and both forms of
+	// the published icon belong to the state.
 	wait := func(headline string, s summary) {
 		t.Helper()
-		var title string
+		var title, name string
 		var fill []byte
 		for range 100 {
 			time.Sleep(20 * time.Millisecond)
@@ -134,11 +149,18 @@ func TestTray(t *testing.T) {
 			at := 4 * (w*w/8 + w/2) // above the sign: the plain colour of the disc
 			fill = pix[2].([]byte)[at : at+4]
 			c := icons[s].fill
-			if title == headline && slices.Equal(fill, []byte{c.A, c.R, c.G, c.B}) {
+			if v, err = item.GetProperty("org.kde.StatusNotifierItem.IconName"); err != nil {
+				continue
+			}
+			name, _ = v.Value().(string)
+			if title == headline && slices.Equal(fill, []byte{c.A, c.R, c.G, c.B}) && name == iconFile(filepath.Join(dir, "lansync", "icons"), s) {
+				if _, err := os.Stat(name); err != nil {
+					t.Error(err)
+				}
 				return
 			}
 		}
-		t.Fatalf("headline %q, icon colour %x; want %q in the colour of state %v", title, fill, headline, s)
+		t.Fatalf("headline %q, icon %q, colour %x; want %q and the icon of state %v", title, name, fill, headline, s)
 	}
 	click := func(title string) {
 		t.Helper()
@@ -165,6 +187,22 @@ func TestTray(t *testing.T) {
 	os.WriteFile(cfg, []byte(good), 0o600)
 	click("Sync Now") // starts a stopped client
 	wait("No matching network", sumOffline)
+
+	// What KDE sends when the user picks another colour scheme.
+	if err := conn.AddMatchSignal(dbus.WithMatchMember("NewIcon")); err != nil {
+		t.Fatal(err)
+	}
+	signals := make(chan *dbus.Signal, 10)
+	conn.Signal(signals)
+	conn.Emit("/KGlobalSettings", "org.kde.KGlobalSettings.notifyChange", int32(0), int32(0))
+	for again := false; !again; {
+		select {
+		case s := <-signals:
+			again = s.Name == "org.kde.StatusNotifierItem.NewIcon"
+		case <-time.After(3 * time.Second):
+			t.Fatal("the icon was not announced again after a change of colours")
+		}
+	}
 
 	entry := filepath.Join(dir, "autostart", "lansync.desktop")
 	click("Launch at Login")

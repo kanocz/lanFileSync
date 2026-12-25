@@ -40,6 +40,8 @@ type app struct {
 	logPath   string
 	autostart string   // the desktop entry that starts the tray at login
 	argv      []string // the command that entry runs
+	iconDir   string   // holds the icons as files, "" where only pixels are used
+	conn      *dbus.Conn
 	notify    func(client.Event)
 	reload    chan struct{}
 
@@ -125,12 +127,26 @@ func Run(ctx context.Context, cfgPath string, notify func(client.Event)) error {
 		a.log.Warn("nothing on this desktop shows tray icons yet; syncing anyway (GNOME needs the AppIndicator extension)")
 	}
 
+	if onPlasma() {
+		dir := filepath.Join(filepath.Dir(a.logPath), "icons")
+		if err := writeIcons(dir); err != nil {
+			a.log.Warn("no icon files; the icon keeps its colours", "err", err)
+		} else {
+			a.iconDir = dir
+		}
+	}
+	a.conn = conn
 	a.buildMenu(cancel)
-	// systray.Run would publish the icon while the client already changes
-	// it, and a change made at that moment never reaches the panel. This
-	// start returns once the icon is published.
+	// Unlike systray.Run this start returns once the library has published
+	// its own icon, so that ours can replace it.
 	start, _ := systray.RunWithExternalLoop(nil, nil)
 	start()
+	if err := (item{a}).publish(conn); err != nil {
+		a.log.Warn("icon not published", "err", err)
+	}
+	if a.iconDir != "" {
+		go item{a}.repaint(ctx)
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -298,8 +314,9 @@ func (a *app) update(change func()) {
 	}
 	if s := a.st.summary(); s != a.icon {
 		a.icon = s
-		systray.SetIcon(iconPNG(s))
-		systray.SetTooltip(a.st.headline())
+		// An error means the bus is gone, and Run ends by itself then.
+		a.conn.Emit(itemPath, itemIface+".NewIcon")
+		a.conn.Emit(itemPath, itemIface+".NewToolTip")
 	}
 	lines := a.st.lines(slots)
 	for i, item := range a.items {

@@ -3,7 +3,6 @@ package tray
 import (
 	"errors"
 	"fmt"
-	"image"
 	"net/url"
 	"reflect"
 	"strings"
@@ -165,24 +164,12 @@ func TestLabel(t *testing.T) {
 
 func TestIconsDiffer(t *testing.T) {
 	seen := map[string]bool{}
-	for _, s := range []summary{sumStopped, sumOffline, sumError, sumSyncing, sumOK} {
-		png := string(iconPNG(s))
-		if !strings.HasPrefix(png, "\x89PNG") {
-			t.Fatalf("icon %v is not a PNG", s)
+	for s := range icons {
+		size, argb := iconARGB(s)
+		if len(argb) != 4*size*size {
+			t.Fatalf("icon %v: %d bytes for %d pixels a side", s, len(argb), size)
 		}
-		seen[png] = true
-		// The tray library garbles the colour of pixels in between.
-		img, _, err := image.Decode(strings.NewReader(png))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for y := range img.Bounds().Dy() {
-			for x := range img.Bounds().Dx() {
-				if _, _, _, a := img.At(x, y).RGBA(); a != 0 && a != 0xffff {
-					t.Fatalf("icon %v: pixel %d,%d is half transparent", s, x, y)
-				}
-			}
-		}
+		seen[string(argb)] = true
 	}
 	if len(seen) != 5 {
 		t.Errorf("%d different icons, want 5", len(seen))

@@ -24,6 +24,25 @@ func openLog(path string) (*os.File, error) {
 	return os.OpenFile(path, flags, 0o600)
 }
 
+// iconFile is where the icon of a state is stored. Plasma remembers the
+// drawing by this path, so a changed drawing needs a new name.
+func iconFile(dir string, s summary) string {
+	return filepath.Join(dir, "lansync-"+icons[s].name+".svg")
+}
+
+// writeIcons stores the icons of all states in dir.
+func writeIcons(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	for s := range icons {
+		if err := os.WriteFile(iconFile(dir, s), []byte(iconSVG(s)), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ensureConfig writes the example config where there is none.
 func ensureConfig(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

@@ -201,6 +201,12 @@ Where nothing shows the icon, sync runs all the same and the log says so.
 | grey, bar | no network rule matches; nothing is contacted |
 | red, cross | sync is stopped, for example by an error in the config |
 
+On KDE Plasma the icon is a ring with the same sign in the colour of the
+panel's text, like the other tray icons, and follows a change of the colour
+scheme. An icon theme that does not let Plasma recolour its icons gets the
+ring in the colours above. The files are in `~/.local/state/lansync/icons`.
+Other desktops always show the coloured icon.
+
 The menu lists each folder with the time of its last pass and the conflict
 copies (a click opens the directory). Its actions:
 
