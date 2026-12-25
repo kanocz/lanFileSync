@@ -891,14 +891,20 @@ func TestPassWaitsForAnotherProcess(t *testing.T) {
 	}
 	w.clearRequests()
 
+	var log bytes.Buffer
+	p.c.log = slog.New(slog.NewTextHandler(&log, nil))
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	_, err = p.c.SyncFolder(ctx, w.addr, p.folder)
+	p.c.log = quiet
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v while another process holds the folder, want deadline exceeded", err)
 	}
 	if got := w.requests(""); len(got) != 0 {
 		t.Errorf("requests during another process's pass: %v", got)
+	}
+	if n := strings.Count(log.String(), "waiting for it"); n != 1 {
+		t.Errorf("the log mentions the wait %d times, want once:\n%s", n, &log)
 	}
 
 	time.AfterFunc(100*time.Millisecond, func() { other.Close() })

@@ -49,6 +49,26 @@ func readMenu(t *testing.T, o dbus.BusObject) []menuEntry {
 	return out
 }
 
+// Without a desktop there is no menu to show the error, so it has to be
+// both returned and in the log file.
+func TestNoSessionBus(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "none"))
+	t.Setenv("XDG_STATE_HOME", dir)
+	cfg := filepath.Join(dir, "client.json")
+	if err := os.WriteFile(cfg, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := Run(t.Context(), cfg, nil)
+	if err == nil {
+		t.Fatal("Run took a broken config")
+	}
+	log, _ := os.ReadFile(filepath.Join(dir, "lansync", "lansync.log"))
+	if !strings.Contains(string(log), "sync stopped") || !strings.Contains(string(log), "unexpected EOF") {
+		t.Errorf("Run = %v, but the log says only:\n%s", err, log)
+	}
+}
+
 var trayRan bool
 
 // TestTray drives the whole tray over a private session bus. It opens no

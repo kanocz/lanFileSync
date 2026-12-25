@@ -158,7 +158,7 @@ HTTP поверх этого TLS. Хэш везде SHA-256 от содержи�
 
 | Платформа | SSID | Туннель | Событие смены сети |
 |---|---|---|---|
-| Linux | netlink nl80211 (до 2026-12-25 `iw dev`) | интерфейс с флагом point-to-point | netlink |
+| Linux | netlink nl80211 (до 2026-12-25 `iw dev`), только когда точка доступа приняла пароль | интерфейс с флагом point-to-point | netlink |
 | macOS | CoreWLAN, нужен доступ к геолокации | то же, `utun*` | routing socket |
 | Android | `WifiInfo`, нужна геолокация, включая фоновую | сеть с `TRANSPORT_VPN` | `ConnectivityManager` |
 

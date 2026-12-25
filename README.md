@@ -156,9 +156,13 @@ it is meant for a wired machine at home. The rule with only `addr` is for a
 machine that never leaves the LAN.
 
 `wifi` on Linux asks the kernel for the name (nl80211), so it needs no other
-program and works with NetworkManager, netplan and iwd alike. macOS gives the network name only to an app bundle with the
-Location permission. The menu bar app has it; `lansync client` started from
-a terminal on a Mac does not, and `wifi` rules never match there.
+program and works with NetworkManager, wpa_supplicant and iwd alike. The name
+counts once the access point has accepted the password. With two Wi-Fi
+adapters on different networks, lansync sees only one of the names.
+
+macOS gives the network name only to an app bundle with the Location
+permission. The menu bar app has it; `lansync client` started from a terminal
+on a Mac does not, and `wifi` rules never match there.
 
 To see what the client sees:
 

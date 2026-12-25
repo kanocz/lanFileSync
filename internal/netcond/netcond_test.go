@@ -74,18 +74,22 @@ func u32(v uint32) string { return string(binary.NativeEndian.AppendUint32(nil, 
 
 func TestStationSSID(t *testing.T) {
 	const ap = 3
-	name := attr(4, "wlan0\x00")
+	joined := attr(nl80211AttrIfindex, u32(7))
+	joining := attr(nl80211AttrIfindex, u32(8))
 	station := attr(nl80211AttrIftype, u32(nl80211IftypeStation))
+	home := attr(nl80211AttrSSID, "Home")
 	for _, c := range []struct{ what, in, want string }{
-		{"connected", name + station + attr(nl80211AttrSSID, "Дом 5G"), "Дом 5G"},
-		{"flag bits in the type", station + attr(nl80211AttrSSID|0x8000, "Home"), "Home"},
-		{"not connected", name + station, ""},
-		{"this machine's own hotspot", attr(nl80211AttrIftype, u32(ap)) + attr(nl80211AttrSSID, "Home"), ""},
+		{"connected", joined + attr(4, "wlan0\x00") + station + attr(nl80211AttrSSID, "Дом 5G"), "Дом 5G"},
+		{"flag bits in the type", joined + station + attr(nl80211AttrSSID|0x8000, "Home"), "Home"},
+		{"not connected", joined + station, ""},
+		{"the password is not accepted yet", joining + station + home, ""},
+		{"no interface number", station + home, ""},
+		{"this machine's own hotspot", joined + attr(nl80211AttrIftype, u32(ap)) + home, ""},
 		{"empty", "", ""},
-		{"cut off", (station + attr(nl80211AttrSSID, "Home"))[:14], ""},
-		{"length below the header", station + "\x01\x00\x34\x00", ""},
+		{"cut off", (joined + station + home)[:22], ""},
+		{"length below the header", joined + station + "\x01\x00\x34\x00", ""},
 	} {
-		if got := stationSSID([]byte(c.in)); got != c.want {
+		if got := stationSSID([]byte(c.in), func(index int) bool { return index == 7 }); got != c.want {
 			t.Errorf("%s: %q, want %q", c.what, got, c.want)
 		}
 	}

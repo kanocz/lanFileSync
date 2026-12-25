@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"sync"
 	"syscall"
@@ -18,7 +19,7 @@ var warnSSID sync.Once
 // does. It needs no privileges and no program.
 func ssid() string {
 	name, err := kernelSSID()
-	// Without Wi-Fi hardware the kernel does not know nl80211.
+	// ENOENT: this kernel has no Wi-Fi support at all, as on many servers.
 	if err != nil && !errors.Is(err, unix.ENOENT) {
 		warnSSID.Do(func() { slog.Warn("cannot read the Wi-Fi name; wifi rules will not match", "err", err) })
 	}
@@ -56,12 +57,21 @@ func kernelSSID() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("nl80211 interfaces: %w", err)
 	}
+	// ponytail: with two adapters on two networks only the first one counts.
+	// A list of names in Snapshot would lift that.
 	for _, r := range replies {
-		if s := stationSSID(r); s != "" {
+		if s := stationSSID(r, running); s != "" {
 			return s, nil
 		}
 	}
 	return "", nil
+}
+
+// running reports whether the kernel considers the interface ready to
+// carry traffic. On Wi-Fi that is after the password was accepted.
+func running(index int) bool {
+	i, err := net.InterfaceByIndex(index)
+	return err == nil && i.Flags&net.FlagRunning != 0
 }
 
 // genl sends one generic netlink request and returns the attributes of

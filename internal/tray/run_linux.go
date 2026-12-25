@@ -113,7 +113,11 @@ func Run(ctx context.Context, cfgPath string, notify func(client.Event)) error {
 
 	if busErr != nil {
 		a.log.Warn("no desktop session bus; syncing without an icon", "err", busErr)
-		return a.sync(ctx) // no menu, so nothing could reload a broken config
+		err := a.sync(ctx) // no menu, so nothing could reload a broken config
+		if ctx.Err() == nil {
+			a.log.Error("sync stopped", "err", err)
+		}
+		return err
 	}
 	var hosted bool
 	conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, "org.kde.StatusNotifierWatcher").Store(&hosted)
