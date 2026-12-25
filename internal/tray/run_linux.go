@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -44,13 +43,12 @@ type app struct {
 	notify    func(client.Event)
 	reload    chan struct{}
 
-	mu        sync.Mutex // guards everything below
-	st        status
-	wifiRules bool           // the config has rules that need the Wi-Fi name
-	client    *client.Client // nil while sync is stopped
-	icon      summary
-	items     []*systray.MenuItem
-	shown     []entry
+	mu     sync.Mutex // guards everything below
+	st     status
+	client *client.Client // nil while sync is stopped
+	icon   summary
+	items  []*systray.MenuItem
+	shown  []entry
 }
 
 // Run syncs the folders of the config at cfgPath, or of the default one
@@ -193,21 +191,12 @@ func (a *app) sync(ctx context.Context) error {
 	a.update(func() {
 		a.client = c
 		a.st.start(cfg.Folders)
-		a.wifiRules = slices.ContainsFunc(cfg.Servers, func(r config.Rule) bool { return r.Wifi != "" })
 	})
 	return c.Run(ctx, client.RunDeps{Probe: netcond.Probe, NetEvents: netEvents, Watch: watch.Watch})
 }
 
 func (a *app) event(e client.Event) {
-	a.update(func() {
-		a.st.apply(e, time.Now())
-		if e.Kind == "network" { // the first event of a run, then one per change
-			a.st.hint = ""
-			if _, err := netcond.IwPath(); err != nil && a.wifiRules {
-				a.st.hint = "Wi-Fi name unavailable: install iw"
-			}
-		}
-	})
+	a.update(func() { a.st.apply(e, time.Now()) })
 	a.notify(e)
 }
 

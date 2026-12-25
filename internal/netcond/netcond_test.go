@@ -2,7 +2,9 @@ package netcond
 
 import (
 	"context"
+	"encoding/binary"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/kanocz/lanFileSync/internal/config"
@@ -61,20 +63,31 @@ func TestPick(t *testing.T) {
 	}
 }
 
-func TestParseIw(t *testing.T) {
-	out := "phy#0\n\tInterface wlan0\n\t\tifindex 3\n\t\twdev 0x1\n\t\taddr aa:bb:cc:dd:ee:ff\n" +
-		"\t\tssid My Home WiFi\n\t\ttype managed\n\t\tchannel 36 (5180 MHz), width: 80 MHz\n"
-	if got := parseIwSSID(out); got != "My Home WiFi" {
-		t.Errorf("ssid = %q", got)
-	}
-	notConnected := "phy#0\n\tInterface wlan0\n\t\tifindex 3\n\t\ttype managed\n"
-	if got := parseIwSSID(notConnected); got != "" {
-		t.Errorf("ssid when not connected = %q", got)
-	}
-	// iw prints bytes outside printable ASCII as \xNN.
-	escaped := "\tInterface wlan0\n\t\tssid \\xd0\\x94\\xd0\\xbe\\xd0\\xbc 5G\n"
-	if got := parseIwSSID(escaped); got != "Дом 5G" {
-		t.Errorf("escaped ssid = %q", got)
+// attr encodes one netlink attribute, padded as the kernel pads it.
+func attr(kind uint16, value string) string {
+	b := binary.NativeEndian.AppendUint16(nil, uint16(4+len(value)))
+	b = binary.NativeEndian.AppendUint16(b, kind)
+	return string(b) + value + strings.Repeat("\x00", -len(value)&3)
+}
+
+func u32(v uint32) string { return string(binary.NativeEndian.AppendUint32(nil, v)) }
+
+func TestStationSSID(t *testing.T) {
+	const ap = 3
+	name := attr(4, "wlan0\x00")
+	station := attr(nl80211AttrIftype, u32(nl80211IftypeStation))
+	for _, c := range []struct{ what, in, want string }{
+		{"connected", name + station + attr(nl80211AttrSSID, "Дом 5G"), "Дом 5G"},
+		{"flag bits in the type", station + attr(nl80211AttrSSID|0x8000, "Home"), "Home"},
+		{"not connected", name + station, ""},
+		{"this machine's own hotspot", attr(nl80211AttrIftype, u32(ap)) + attr(nl80211AttrSSID, "Home"), ""},
+		{"empty", "", ""},
+		{"cut off", (station + attr(nl80211AttrSSID, "Home"))[:14], ""},
+		{"length below the header", station + "\x01\x00\x34\x00", ""},
+	} {
+		if got := stationSSID([]byte(c.in)); got != c.want {
+			t.Errorf("%s: %q, want %q", c.what, got, c.want)
+		}
 	}
 }
 

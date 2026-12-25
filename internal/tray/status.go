@@ -41,7 +41,6 @@ type folder struct {
 type status struct {
 	running bool
 	problem string // why sync is not running
-	hint    string // something the user has to fix for the network rules to work
 	server  string // "" while no network rule matches
 	folders []folder
 }
@@ -136,9 +135,6 @@ func (s *status) lines(limit int) []entry {
 	out := []entry{{title: s.headline()}}
 	if s.problem != "" {
 		out = append(out, entry{title: s.problem})
-	}
-	if s.hint != "" {
-		out = append(out, entry{title: s.hint})
 	}
 	var copies []entry
 	for _, f := range s.folders {

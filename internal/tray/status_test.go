@@ -122,8 +122,7 @@ func TestFailedFolderAndStoppedSync(t *testing.T) {
 		t.Errorf("lines = %q, want %q", got, want)
 	}
 	s.start([]config.Folder{{Name: "docs", Path: "/d"}})
-	s.hint = "Wi-Fi name unavailable: install iw"
-	if got, want := titles(s.lines(100)), []string{"No matching network", "Wi-Fi name unavailable: install iw", "docs · never"}; !reflect.DeepEqual(got, want) {
+	if got, want := titles(s.lines(100)), []string{"No matching network", "docs · never"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("lines after a restart = %q, want %q", got, want)
 	}
 }

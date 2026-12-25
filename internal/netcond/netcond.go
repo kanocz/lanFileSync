@@ -5,8 +5,6 @@ package netcond
 import (
 	"net"
 	"net/netip"
-	"strconv"
-	"strings"
 
 	"github.com/kanocz/lanFileSync/internal/config"
 )
@@ -92,20 +90,4 @@ func Probe() Snapshot {
 		}
 	}
 	return s
-}
-
-// parseIwSSID extracts the network name from the output of `iw dev`.
-func parseIwSSID(out string) string {
-	for line := range strings.SplitSeq(out, "\n") {
-		raw, ok := strings.CutPrefix(strings.TrimLeft(line, " \t"), "ssid ")
-		if !ok {
-			continue
-		}
-		// iw prints bytes outside printable ASCII as \xNN.
-		if s, err := strconv.Unquote(`"` + strings.ReplaceAll(raw, `"`, `\"`) + `"`); err == nil {
-			return s
-		}
-		return raw
-	}
-	return ""
 }

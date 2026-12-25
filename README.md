@@ -155,8 +155,8 @@ the same subnet as your VPN does not match. `subnet` has no such protection;
 it is meant for a wired machine at home. The rule with only `addr` is for a
 machine that never leaves the LAN.
 
-`wifi` on Linux reads the name with `iw dev`, so the `iw` package must be
-installed. macOS gives the network name only to an app bundle with the
+`wifi` on Linux asks the kernel for the name (nl80211), so it needs no other
+program and works with NetworkManager, netplan and iwd alike. macOS gives the network name only to an app bundle with the
 Location permission. The menu bar app has it; `lansync client` started from
 a terminal on a Mac does not, and `wifi` rules never match there.
 
@@ -198,8 +198,7 @@ Where nothing shows the icon, sync runs all the same and the log says so.
 | red, cross | sync is stopped, for example by an error in the config |
 
 The menu lists each folder with the time of its last pass and the conflict
-copies (a click opens the directory). If the config has `wifi` rules and `iw`
-is not installed, a line in the menu says so. Its actions:
+copies (a click opens the directory). Its actions:
 
 - "Sync Now" runs a pass at once. Outside an allowed network it does nothing.
 - "Open Config" opens the config, and creates it from the example if it is
